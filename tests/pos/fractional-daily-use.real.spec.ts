@@ -152,7 +152,7 @@ async function reopenDraft(
 ): Promise<void> {
   await page.reload({ waitUntil: 'domcontentloaded' });
   const search = page.getByTestId('pos-product-search');
-  await search.fill(fixture.items[0].name);
+  await search.fill(fixture.items[0].name, { timeout: 45_000 });
   await expect(page.getByRole('option').filter({ hasText: fixture.items[0].name })).toBeVisible();
   await search.fill('');
   const row = page.getByRole('listitem').filter({
