@@ -312,12 +312,14 @@ serialDescribe(
       const refreshResponsePromise = page.waitForResponse(
         (response) =>
           response.request().method() === 'GET' &&
-          new URL(response.url()).pathname === '/api/cash-receipts'
+          new URL(response.url()).pathname === '/api/cash-receipts/page'
       );
       await page.getByRole('button', { name: 'Refresh', exact: true }).click();
       const refreshResponse = await refreshResponsePromise;
       expect(refreshResponse.status(), await refreshResponse.text()).toBe(200);
-      const listedReceipts = (await refreshResponse.json()) as { id: number }[];
+      const { content: listedReceipts } = (await refreshResponse.json()) as {
+        content: { id: number }[];
+      };
       expect(listedReceipts.some((receipt) => receipt.id === createdReceipt.id)).toBe(true);
 
       const receiptRow = page
@@ -338,7 +340,7 @@ serialDescribe(
       const voidedListResponsePromise = page.waitForResponse(
         (response) =>
           response.request().method() === 'GET' &&
-          new URL(response.url()).pathname === '/api/cash-receipts',
+          new URL(response.url()).pathname === '/api/cash-receipts/page',
         { timeout: 30_000 }
       );
       await page.getByRole('button', { name: 'Confirm void', exact: true }).click();
@@ -349,7 +351,9 @@ serialDescribe(
       expect(voidedReceipt.status).toBe('VOIDED');
       const voidedListResponse = await voidedListResponsePromise;
       expect(voidedListResponse.status(), await voidedListResponse.text()).toBe(200);
-      const listedVoidedReceipts = (await voidedListResponse.json()) as CashReceipt[];
+      const { content: listedVoidedReceipts } = (await voidedListResponse.json()) as {
+        content: CashReceipt[];
+      };
 
       const freshListResponse = await page.request.get(`${config.apiRoot}/cash-receipts`, {
         headers,
