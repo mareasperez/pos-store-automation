@@ -44,6 +44,14 @@ interface PaymentMethod {
 }
 
 interface ActiveShift {
+  cashMovements: {
+    type: string;
+    amount: number;
+    paymentMethodId: number;
+    customerCollectionId: number | null;
+    sourceType: string | null;
+    sourceReferenceId: number | null;
+  }[];
   paymentReconciliations: { paymentMethodId: number; expectedAmount: number }[];
 }
 
@@ -53,7 +61,7 @@ interface CashReceipt {
   type: string;
   status: string;
   totalAmount: number;
-  paymentMethods: { paymentMethodId: number; amount: number }[];
+  paymentMethods: { id: number; paymentMethodId: number; amount: number }[];
 }
 
 interface CustomerCollection {
@@ -458,6 +466,24 @@ serialDescribe(
       expect(collection.paymentMethods).toHaveLength(1);
       expect(collection.paymentMethods[0].paymentMethodId).toBe(cashMethod!.id);
       expect(Number(collection.paymentMethods[0].amount)).toBeCloseTo(initialPaymentAmount, 2);
+      expect(receipt.paymentMethods[0].id).toBeGreaterThan(0);
+      const shiftResponse = await page.request.get(
+        `${config.apiRoot}/shifts/active?includeExpectations=true`,
+        { headers: { ...headers, 'Cache-Control': 'no-cache' } }
+      );
+      expect(shiftResponse.status(), await shiftResponse.text()).toBe(200);
+      const shift = (await shiftResponse.json()) as ActiveShift;
+      const collectionMovements = shift.cashMovements.filter(
+        (movement) => movement.customerCollectionId === collection.id
+      );
+      expect(collectionMovements).toHaveLength(1);
+      expect(collectionMovements[0]).toMatchObject({
+        type: 'IN',
+        paymentMethodId: cashMethod!.id,
+        sourceType: 'CASH_RECEIPT_PAYMENT_METHOD',
+        sourceReferenceId: receipt.paymentMethods[0].id,
+      });
+      expect(Number(collectionMovements[0].amount)).toBeCloseTo(initialPaymentAmount, 2);
       expect(await getReceivableBalance(page, customer.id)).toBeCloseTo(
         Number(sale.total) - initialPaymentAmount,
         2

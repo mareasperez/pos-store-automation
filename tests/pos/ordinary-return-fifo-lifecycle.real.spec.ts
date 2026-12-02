@@ -113,6 +113,14 @@ interface Shift {
   id: number;
   userId: number;
   status: string;
+  cashMovements: {
+    id: number;
+    type: string;
+    amount: number;
+    paymentMethodId: number;
+    sourceType: string | null;
+    sourceReferenceId: number | null;
+  }[];
   paymentReconciliations: { paymentMethodId: number; expectedAmount: number }[];
 }
 
@@ -551,6 +559,8 @@ async function captureStep(
 test('@serial @pos @returns ordinary multi-lot returns preserve FIFO cost through resale and profit reporting', async ({
   page,
 }) => {
+  expect(test.info().config.workers, 'Run shared financial state with --workers=1').toBe(1);
+  expect(test.info().project.retries, 'Do not retry financial mutations').toBe(0);
   const verifyTarget = await configuredMutationPreflight(page);
 
   const startingShift = await activeShift(page);
@@ -630,6 +640,17 @@ test('@serial @pos @returns ordinary multi-lot returns preserve FIFO cost throug
   expectMoney(Number(firstReturn.totalRefunded), 300, 'First return refund');
   const firstReturnShift = await activeShift(page);
   expect(firstReturnShift.id).toBe(startingShift.id);
+  const firstReturnMovements = firstReturnShift.cashMovements.filter(
+    (movement) => movement.sourceType === 'RETURN' && movement.sourceReferenceId === firstReturn.id
+  );
+  expect(firstReturnMovements).toHaveLength(1);
+  expect(firstReturnMovements[0]).toMatchObject({
+    type: 'OUT',
+    paymentMethodId: fixture.cash.id,
+    sourceType: 'RETURN',
+    sourceReferenceId: firstReturn.id,
+  });
+  expect(Number(firstReturnMovements[0].amount)).toBe(300);
   expectMoney(
     expectedCash(firstReturnShift, fixture.cash.id),
     initialCash + 500 - 300,
@@ -649,6 +670,17 @@ test('@serial @pos @returns ordinary multi-lot returns preserve FIFO cost throug
   expectMoney(Number(secondReturn.totalRefunded), 200, 'Second return refund');
   const secondReturnShift = await activeShift(page);
   expect(secondReturnShift.id).toBe(startingShift.id);
+  const secondReturnMovements = secondReturnShift.cashMovements.filter(
+    (movement) => movement.sourceType === 'RETURN' && movement.sourceReferenceId === secondReturn.id
+  );
+  expect(secondReturnMovements).toHaveLength(1);
+  expect(secondReturnMovements[0]).toMatchObject({
+    type: 'OUT',
+    paymentMethodId: fixture.cash.id,
+    sourceType: 'RETURN',
+    sourceReferenceId: secondReturn.id,
+  });
+  expect(Number(secondReturnMovements[0].amount)).toBe(200);
   expectMoney(
     expectedCash(secondReturnShift, fixture.cash.id),
     initialCash,

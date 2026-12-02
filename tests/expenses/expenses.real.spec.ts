@@ -50,6 +50,8 @@ interface Shift {
     timestamp: string;
     paymentMethodId: number;
     expenseId: number | null;
+    sourceType: string | null;
+    sourceReferenceId: number | null;
     expenseStatus: string | null;
     expenseVoidReason: string | null;
   }[];
@@ -158,6 +160,8 @@ async function api<T>(page: Page, endpoint: string, reason?: string): Promise<T>
 }
 
 async function preflight(page: Page): Promise<string> {
+  expect(test.info().config.workers, 'Run shared financial state with --workers=1').toBe(1);
+  expect(test.info().project.retries, 'Do not retry financial mutations').toBe(0);
   const tenantId = config.tenantId;
   const appOrigin = new URL(config.baseUrl).origin;
   const apiRoot = config.apiRoot.replace(/\/+$/, '');
@@ -480,6 +484,8 @@ async function exerciseExpense(page: Page, counted: boolean, timeZone: string): 
         type: 'OUT',
         paymentMethodId: method!.id,
         expenseStatus: 'POSTED',
+        sourceType: 'EXPENSE',
+        sourceReferenceId: owned.id,
       });
       expect(Number(linked[0].amount)).toBe(1.25);
       const expected = (value: Shift) =>
@@ -588,6 +594,8 @@ async function exerciseExpense(page: Page, counted: boolean, timeZone: string): 
         type: 'OUT',
         expenseStatus: 'VOIDED',
         expenseVoidReason: reason,
+        sourceType: 'EXPENSE',
+        sourceReferenceId: owned.id,
       });
       const expected = (value: Shift) =>
         Number(

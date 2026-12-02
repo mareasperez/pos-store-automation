@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add persisted-source assertions for receipt creation and void, counted expenses, cash
+  returns, and a local-only collection flow; real execution remains pending.
 - Sign-in theme fixtures serve the API-owned captcha configuration.
 
 - Assign a dedicated cashier session to each worker without modulo reuse. Authenticated workers
