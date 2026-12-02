@@ -275,7 +275,9 @@ serialDescribe(
 
       await page.locator('#cash-receipt-amount').fill(amount.toFixed(2));
       await page.locator('#cash-receipt-notes').fill('W05 manual receipt void coverage');
-      await page.locator('#cash-receipt-currency').fill(cashMethod!.currency);
+      const currencyControl = page.locator('#cash-receipt-currency');
+      await expect(currencyControl).toBeEnabled();
+      await expect(currencyControl).toContainText(`${cashMethod!.currency} -`);
 
       const methodControl = page.locator('[id^="cash-receipt-payment-method-"]').first();
       await methodControl.click();
