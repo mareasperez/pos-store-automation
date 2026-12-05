@@ -265,7 +265,7 @@ serialDescribe('@configured-target @cash-movement-owned-ledgers', () => {
     verifyTarget();
   });
 
-  test('modern and legacy supplier payments reference owned payable sources including void', async ({
+  test('modern supplier payments reference owned payable sources including void', async ({
     page,
   }) => {
     const { verifyTarget, method, currency } = await preflight(page, [
@@ -276,8 +276,6 @@ serialDescribe('@configured-target @cash-movement-owned-ledgers', () => {
       'suppliers:create',
       'purchases:create',
       'payables:view',
-      'payables:pay',
-      'payables:void_payment',
       'supplier_payments:create',
       'supplier_payments:view',
       'supplier_payments:void',
@@ -367,46 +365,6 @@ serialDescribe('@configured-target @cash-movement-owned-ledgers', () => {
       10,
       'SUPPLIER_PAYMENT_PAYMENT_METHOD',
       modern.paymentMethods[0].id
-    );
-
-    const beforeLegacy = await activeShift(page);
-    const legacy = await post<{ id: number; payableId: number; amount: number }>(
-      page,
-      `/payables/${payable.id}/payments`,
-      { paymentMethodId: method.id, amount: 7, notes: marker },
-      201,
-      randomUUID()
-    );
-    expect(legacy.payableId).toBe(payable.id);
-    expect(Number(legacy.amount)).toBe(7);
-    assertAddedMovement(
-      beforeLegacy,
-      await activeShift(page),
-      method,
-      'OUT',
-      7,
-      'PAYABLE_PAYMENT',
-      legacy.id
-    );
-
-    const beforeVoid = await activeShift(page);
-    const voided = await post<{ id: number; payableId: number; voidedAt: string | null }>(
-      page,
-      `/payables/${payable.id}/payments/${legacy.id}/void`,
-      { reason: `${marker} void` },
-      200
-    );
-    expect(voided.id).toBe(legacy.id);
-    expect(voided.payableId).toBe(payable.id);
-    expect(voided.voidedAt).toBeTruthy();
-    assertAddedMovement(
-      beforeVoid,
-      await activeShift(page),
-      method,
-      'IN',
-      7,
-      'PAYABLE_PAYMENT_VOID',
-      legacy.id
     );
     const reloaded = await get<Payable[]>(page, `/payables?supplierId=${supplier.id}`);
     expect(reloaded).toHaveLength(1);

@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Remove the retired legacy payable payment/void route section from the owned-ledger supplier
+  spec; modern supplier payments and their voids remain covered (LEGACY-RETIRE). Real execution
+  remains pending.
 - Add persisted-source assertions for receipt creation and void, counted expenses, cash
   returns, and a local-only collection flow; real execution remains pending.
 - Sign-in theme fixtures serve the API-owned captcha configuration.
