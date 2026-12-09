@@ -106,3 +106,57 @@ export async function ensureUsdExchangeRate(page: Page): Promise<number> {
   );
   return createdRate!;
 }
+
+interface TenantPaymentMethod {
+  id: number;
+  type: string;
+  active: boolean;
+  currency: string;
+  requiresShiftCount: boolean;
+}
+
+async function listPaymentMethods(page: Page): Promise<TenantPaymentMethod[]> {
+  const headers = await buildApiHeaders(page);
+  const response = await page.request.get(
+    `${config.apiRoot}/payment-methods?includeInactive=true`,
+    {
+      headers,
+    }
+  );
+  expect(response.ok(), await response.text()).toBe(true);
+  return (await response.json()) as TenantPaymentMethod[];
+}
+
+const isUsableUsdNonDrawer = (method: TenantPaymentMethod) =>
+  method.active && method.currency === 'USD' && !method.requiresShiftCount;
+
+/**
+ * Makes sure the test tenant has an active USD payment method outside the cash drawer
+ * (requiresShiftCount=false). An existing one is kept; otherwise a USD TRANSFER method is
+ * activated or created. A 409 from a parallel worker creating it first is tolerated.
+ */
+export async function ensureUsdNonDrawerMethod(page: Page): Promise<TenantPaymentMethod> {
+  const methods = await listPaymentMethods(page);
+  const existing = methods.find(isUsableUsdNonDrawer);
+  if (existing) return existing;
+
+  const headers = { ...(await buildApiHeaders(page)), 'Content-Type': 'application/json' };
+  const transfer = methods.find((m) => m.type === 'TRANSFER' && m.currency === 'USD');
+  const response = transfer
+    ? await page.request.put(`${config.apiRoot}/payment-methods/${transfer.id}`, {
+        headers,
+        data: { active: true, requiresShiftCount: false },
+      })
+    : await page.request.post(`${config.apiRoot}/payment-methods`, {
+        headers,
+        data: { type: 'TRANSFER', name: 'Transferencia USD', currency: 'USD', active: true },
+      });
+  expect(
+    response.ok() || response.status() === 409,
+    `ensure USD transfer method: ${response.status()} ${await response.text()}`
+  ).toBe(true);
+
+  const ensured = (await listPaymentMethods(page)).find(isUsableUsdNonDrawer);
+  expect(ensured, 'USD non-drawer payment method must exist after ensuring it').toBeTruthy();
+  return ensured!;
+}
