@@ -6,6 +6,7 @@ const apiOrigin = new URL(config.apiUrl).origin;
 const acceptedApiOrigins = new Set([frontendOrigin, apiOrigin]);
 
 const TARGET_SHIFT_ID = 1011;
+const TARGET_SHIFT_NUMBER = 37;
 
 type ShiftSummaryFixture = {
   id: number;
@@ -80,6 +81,7 @@ test('@manual @shifts preserves combined filters across shift tabs and pages', a
         contentType: 'application/json',
         body: JSON.stringify({
           ...buildShift(TARGET_SHIFT_ID),
+          shiftNumber: TARGET_SHIFT_NUMBER,
           cashMovements: [],
           salesPayments: [],
           paymentReconciliations: [],
@@ -162,7 +164,16 @@ test('@manual @shifts preserves combined filters across shift tabs and pages', a
   await expect(page.getByText('Page 2 / 2')).toBeVisible();
 
   await page.getByTestId(`shift-row-${TARGET_SHIFT_ID}`).click();
-  await expect(page.getByTestId('shift-details-dialog')).toBeVisible();
+  const shiftDetails = page.getByTestId('shift-details-dialog');
+  await expect(
+    shiftDetails.getByRole('heading', {
+      name: new RegExp(
+        `^(Detalle del turno #${TARGET_SHIFT_NUMBER}|Shift #${TARGET_SHIFT_NUMBER} details)$`
+      ),
+    })
+  ).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(shiftDetails).toBeHidden();
 
   const allShiftsResponse = page.waitForResponse((allResponse) => {
     const requestUrl = new URL(allResponse.url());

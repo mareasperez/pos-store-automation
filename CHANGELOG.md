@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Verify that shift details display the tenant shift number from the detail response rather
+  than the global ID used for navigation.
+
 - Make the local baseline reproducible after a database reset. `ensureUsdExchangeRate` creates
   the tenant USD rate when it is missing and validates it when present. Purchase pagination creates
   21 owned receipts, which also gives the supplier filter a supplier. Payment integrity creates an
