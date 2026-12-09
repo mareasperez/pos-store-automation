@@ -19,6 +19,7 @@ import {
 import { waitForQuoteCatalogReady } from '../../support/flows/quotes.flow';
 import { assertThreeDistinctConfiguredActors } from '../fractional/fractional-real.helpers';
 import { isConfiguredFrontendOrigin } from '../../utils/target-policy.mjs';
+import { ensureActiveShiftFromPos } from '../../utils/shift';
 
 interface DailyEvidence {
   workerIndex: number;
@@ -90,6 +91,7 @@ const test = base.extend<{
       ).toBe(true);
       expect(cart.state?.manualDiscountAmountInput ?? '').toBe('');
       expect(cart.state?.manualDiscountReason ?? '').toBe('');
+      await ensureActiveShiftFromPos(page);
       await fractionalPreflight(page);
       const shift = await api<{ id: number; userId: number; status: string }>(
         page,

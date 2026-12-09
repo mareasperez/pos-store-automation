@@ -6,7 +6,7 @@ import { createCreditCustomer } from '../../support/flows/creditSales.flow';
 import { getReceivableBalance } from '../../support/flows/receivables.flow';
 import { buildApiHeaders, getFirstSellableProductWithStock } from '../../support/flows/sales.flow';
 import { requireCredentialsOrSkip } from '../../support/flows/auth.flow';
-import { openShiftIfPrompted } from '../../utils/shift';
+import { ensureActiveShiftFromPos } from '../../utils/shift';
 
 test.setTimeout(120_000);
 
@@ -236,11 +236,6 @@ async function getCustomerCollections(
   return (await response.json()) as CustomerCollection[];
 }
 
-async function openActiveShift(page: Parameters<typeof buildApiHeaders>[0]): Promise<void> {
-  await page.goto('/pos?lng=es', { waitUntil: 'domcontentloaded' });
-  await openShiftIfPrompted(page);
-}
-
 async function blockExternalFontRequests(
   page: Parameters<typeof buildApiHeaders>[0]
 ): Promise<void> {
@@ -265,7 +260,7 @@ serialDescribe(
         'An active base-currency CASH method with shift counting is required.'
       );
 
-      await openActiveShift(page);
+      await ensureActiveShiftFromPos(page);
       const expectedBefore = await getExpectedAmount(page, cashMethod!.id);
       const amount = 13.25;
       const headers = await buildApiHeaders(page);
@@ -406,7 +401,7 @@ serialDescribe(
         'The available product price cannot produce a positive partial initial payment.'
       );
 
-      await openActiveShift(page);
+      await ensureActiveShiftFromPos(page);
       const customer = await createCreditCustomer(page);
       const expectedBefore = await getExpectedAmount(page, cashMethod!.id);
       const receivableBefore = await getReceivableBalance(page, customer.id);
