@@ -23,6 +23,15 @@ async function probeLogin(
 }
 
 parallelDescribe('@real @manual @auth @login-captcha', () => {
+  // Skip only when the API itself reports captcha as disabled (e.g. a local stack with
+  // APP_SECURITY_CAPTCHA_ENABLED=false). Any other non-400 login answer still fails below.
+  test.beforeEach(async ({ request }) => {
+    const response = await request.get(`${config.apiRoot}/auth/login-config`);
+    expect(response.ok(), `GET /auth/login-config returned ${response.status()}`).toBe(true);
+    const loginConfig = (await response.json()) as { captchaRequired?: boolean };
+    test.skip(loginConfig.captchaRequired === false, 'Captcha is disabled on the target API.');
+  });
+
   test('@real @manual a forged captcha token is rejected with 400 CAPTCHA_FAILED', async ({
     request,
   }) => {

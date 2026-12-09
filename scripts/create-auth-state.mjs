@@ -5,6 +5,7 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { closeOwnedAuthBrowser, submitLoginWhenReady } from './auth-login.mjs';
+import { pinActiveTenant, readStoredTenants } from './auth-tenant-pin.mjs';
 import { resolveE2EConfig, resolveEnvironment } from '../utils/environment.mjs';
 import { clearEnvironmentAuthState, getEnvironmentPaths } from '../utils/environment-paths.mjs';
 import { assertLocalProxyTarget } from '../utils/proxy-target.mjs';
@@ -82,6 +83,7 @@ async function launchNormalChrome() {
 }
 
 const baseUrl = target.baseUrl;
+const appOrigin = new URL(baseUrl).origin;
 
 /**
  * One cashier per Playwright worker. Shifts are scoped per user, so distinct users keep their own
@@ -199,41 +201,57 @@ async function captureSession(user, index) {
     timeout: 180_000,
   });
 
+  const target = authStateFileForIndex(index);
+
   // Explicitly pin the active tenant so tests are deterministic even when the user has multiple tenants.
   if (tenantId) {
-    // Validate that the user actually has access to this tenant before pinning it.
-    const stored = await page.evaluate(() => {
-      const raw = localStorage.getItem('pos_app_store');
-      return raw ? JSON.parse(raw) : { state: {} };
-    });
-    const userTenants = stored?.state?.tenants ?? [];
-    const hasAccess = userTenants.some((t) => t.id === tenantId);
-    if (!hasAccess) {
+    let pinnedState;
+    try {
+      pinnedState = pinActiveTenant(await context.storageState(), appOrigin, tenantId);
+    } catch (error) {
       console.error(
-        `${label}: FATAL: TEST_TENANT_ID "${tenantId}" is not in the user's tenant list. ` +
-          `Available: ${userTenants.map((t) => t.id).join(', ') || '(none loaded yet)'}. ` +
-          'Verify the user has been granted access to this tenant.'
+        `${label}: FATAL: ${error.message} Verify the user has been granted access to this tenant.`
       );
       process.exit(1);
     }
 
-    await page.evaluate((id) => {
-      const raw = localStorage.getItem('pos_app_store');
-      const s = raw ? JSON.parse(raw) : { state: {} };
-      s.state.activeTenantId = id;
-      localStorage.setItem('pos_app_store', JSON.stringify(s));
-    }, tenantId);
-    await page.reload({ waitUntil: 'domcontentloaded' });
+    const verifiedState = await verifyPinnedTenant(pinnedState);
+    const { activeTenantId } = readStoredTenants(verifiedState, appOrigin);
+    if (activeTenantId !== tenantId) {
+      console.error(
+        `${label}: FATAL: the app switched the active tenant to "${activeTenantId}" ` +
+          `instead of TEST_TENANT_ID "${tenantId}".`
+      );
+      process.exit(1);
+    }
+
+    fs.writeFileSync(target, JSON.stringify(verifiedState, null, 2));
     console.log(`${label}: pinned activeTenantId → ${tenantId}`);
   } else {
     console.warn(
       `${label}: TEST_TENANT_ID not set — active tenant will be whatever the app auto-selects.`
     );
+    await context.storageState({ path: target });
   }
 
-  const target = authStateFileForIndex(index);
-  await context.storageState({ path: target });
   console.log(`${label}: saved storage state to ${target}`);
+}
+
+/** Loads the pinned state in a fresh context, as tests will, and returns what the app persisted. */
+async function verifyPinnedTenant(pinnedState) {
+  const verificationContext = await browser.newContext({
+    storageState: pinnedState,
+    locale: 'es',
+    timezoneId: 'America/Managua',
+  });
+  try {
+    const verificationPage = await verificationContext.newPage();
+    await verificationPage.goto(baseUrl, { waitUntil: 'load', timeout: 60_000 });
+    await verificationPage.waitForTimeout(2_000);
+    return await verificationContext.storageState();
+  } finally {
+    await verificationContext.close();
+  }
 }
 
 try {
