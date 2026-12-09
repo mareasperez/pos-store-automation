@@ -9,14 +9,13 @@ import { expect, parallelDescribe, test } from '@fixtures';
 import { config } from '@config';
 import { requireCredentialsOrSkip } from '../../support/flows/auth.flow';
 import {
+  ensureUsdExchangeRate,
   getSecondaryCurrency,
   openPaymentModal,
   selectBaseCurrency,
 } from '../../support/flows/payment.flow';
-import {
-  addProductToCart,
-  getFirstSellableProduct,
-} from '../../support/flows/sales.flow';
+import { createOwnedProductViaApi } from '../../support/flows/purchases.flow';
+import { addProductToCart, getFirstSellableProduct } from '../../support/flows/sales.flow';
 import { assertShiftStillActive } from '../../utils/shift';
 
 parallelDescribe('@regression @pos @payment-integrity @manual', () => {
@@ -31,7 +30,11 @@ parallelDescribe('@regression @pos @payment-integrity @manual', () => {
 
     const context = await browser.newContext({ storageState: workerStorageState });
     const page = await context.newPage();
-    productName = await getFirstSellableProduct(page);
+    // The invoice equivalent assertion needs an active secondary-currency rate.
+    await ensureUsdExchangeRate(page);
+    productName =
+      (await getFirstSellableProduct(page)) ??
+      (await createOwnedProductViaApi(page, `E2E-PAY-${Date.now().toString(36)}`, 10)).name;
     await context.close();
   });
 
@@ -74,8 +77,7 @@ parallelDescribe('@regression @pos @payment-integrity @manual', () => {
     });
 
     const saleResponsePromise = page.waitForResponse(
-      (response) =>
-        response.url().includes('/api/sales') && response.request().method() === 'POST',
+      (response) => response.url().includes('/api/sales') && response.request().method() === 'POST',
       { timeout: 20_000 }
     );
     await assertShiftStillActive(page);

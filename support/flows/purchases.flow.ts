@@ -362,3 +362,132 @@ export async function createPurchaseWithPresentation(
   );
   return await confirmAndGetReceipt(page);
 }
+
+interface PageTotal {
+  totalElements?: number;
+}
+
+async function postJson<T>(page: Page, path: string, data: unknown): Promise<T> {
+  const headers = await buildApiHeaders(page);
+  const response = await page.request.post(`${config.apiRoot}${path}`, {
+    headers: { ...headers, 'Content-Type': 'application/json' },
+    data,
+  });
+  expect(
+    response.ok(),
+    `POST ${path} failed (${response.status()}): ${await response.text()}`
+  ).toBe(true);
+  return (await response.json()) as T;
+}
+
+async function countPurchaseReceipts(page: Page): Promise<number> {
+  const headers = await buildApiHeaders(page);
+  const response = await page.request.get(
+    `${config.apiRoot}/inventory/purchase-receipts?page=0&size=1`,
+    { headers }
+  );
+  expect(response.ok(), `Purchase receipt count failed: ${await response.text()}`).toBe(true);
+  return Number(((await response.json()) as PageTotal).totalElements ?? 0);
+}
+
+export interface OwnedProduct {
+  id: number;
+  name: string;
+  basePresentationId: number;
+}
+
+/** Creates a sellable STANDARD product (price 10, cost 2) whose base presentation has factor 1. */
+export async function createOwnedProductViaApi(
+  page: Page,
+  tag: string,
+  initialStock = 0
+): Promise<OwnedProduct> {
+  const headers = await buildApiHeaders(page);
+  const typesResponse = await page.request.get(`${config.apiRoot}/presentation-types`, {
+    headers,
+  });
+  expect(typesResponse.ok(), await typesResponse.text()).toBe(true);
+  const baseType = toArray<{ id: number }>(await typesResponse.json())[0];
+  expect(baseType, 'At least one presentation type is required').toBeTruthy();
+
+  const name = `${tag} Product`;
+  const product = await postJson<{ id: number }>(page, '/products', {
+    name,
+    sku: tag,
+    active: true,
+    type: 'STANDARD',
+    stock: initialStock,
+    basePresentation: {
+      presentationTypeId: baseType.id,
+      conversionFactor: 1,
+      price: 10,
+      cost: 2,
+      taxRate: 0,
+      active: true,
+      isBasePresentation: true,
+      priceMode: 'PRICE_DRIVEN',
+      allowsFractionalQuantity: false,
+    },
+  });
+
+  const presentationsResponse = await page.request.get(
+    `${config.apiRoot}/product-presentations?productId=${product.id}`,
+    { headers }
+  );
+  expect(presentationsResponse.ok(), await presentationsResponse.text()).toBe(true);
+  const basePresentation = toArray<ExistingPresentation>(await presentationsResponse.json()).find(
+    (entry) => entry.isBasePresentation
+  );
+  expect(basePresentation, 'The owned product must expose its base presentation').toBeTruthy();
+  return { id: product.id, name, basePresentationId: basePresentation!.id };
+}
+
+/**
+ * Makes sure the tenant has at least `minimum` purchase receipts so list pagination is exercisable.
+ * Missing receipts are created through the API with an owned supplier and product, so a freshly
+ * seeded tenant works without any pre-existing inventory data.
+ */
+export async function ensurePurchaseReceiptCount(page: Page, minimum: number): Promise<void> {
+  const existing = await countPurchaseReceipts(page);
+  if (existing >= minimum) return;
+
+  const headers = await buildApiHeaders(page);
+  const tag = `E2E-PAG-${Date.now().toString(36)}`;
+
+  const warehousesResponse = await page.request.get(`${config.apiRoot}/inventory/warehouses`, {
+    headers,
+  });
+  expect(warehousesResponse.ok(), await warehousesResponse.text()).toBe(true);
+  const warehouse = toArray<{ id: number; active?: boolean }>(await warehousesResponse.json()).find(
+    (entry) => entry.active !== false
+  );
+  expect(warehouse, 'An active warehouse is required').toBeTruthy();
+
+  const supplier = await postJson<{ id: number }>(page, '/inventory/suppliers', {
+    name: `${tag} Supplier`,
+    paymentTerm: 'IMMEDIATE',
+    active: true,
+  });
+  const product = await createOwnedProductViaApi(page, tag);
+
+  for (let index = existing; index < minimum; index += 1) {
+    await postJson(page, '/inventory/purchase-receipts', {
+      supplierId: supplier.id,
+      warehouseId: warehouse!.id,
+      paymentTerm: 'IMMEDIATE',
+      issuedAt: new Date().toISOString(),
+      invoiceRef: `${tag}-${index + 1}`,
+      allowPreferredSupplierOverride: true,
+      lines: [
+        {
+          productId: product.id,
+          presentationId: product.basePresentationId,
+          quantity: 1,
+          presentationCost: 2,
+        },
+      ],
+    });
+  }
+
+  expect(await countPurchaseReceipts(page)).toBeGreaterThanOrEqual(minimum);
+}

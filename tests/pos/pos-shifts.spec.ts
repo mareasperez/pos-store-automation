@@ -54,20 +54,7 @@ parallelDescribe('@manual @pos shifts', () => {
   });
 
   test('UI opens shift from POS and resolves /api/shifts/active as open', async ({ page }) => {
-    // Skip if a real shift is already open — the mocked open call would conflict.
-    // Absolute URL on purpose: a relative path hits the SPA, which answers 200 with index.html.
-    const realShiftResp = await page.request.get(`${config.apiRoot}/shifts/active`, {
-      headers: { 'X-Tenant-Id': config.tenantId },
-    });
-    if (realShiftResp.status() === 200) {
-      console.log(
-        "[skip] This worker's cashier already has an active shift — the mocked open call would " +
-          'conflict with it. Close it first (npx playwright test tests/shifts/real.spec.ts) or run ' +
-          'npm run test:auth:setup.'
-      );
-      test.skip(true, "An active shift already exists for this worker's cashier.");
-    }
-
+    // Both shift endpoints are mocked, so a real open shift for this cashier never reaches the UI.
     let isShiftOpen = false;
 
     await page.route('**/api/shifts/active**', async (route) => {
@@ -118,9 +105,10 @@ parallelDescribe('@manual @pos shifts', () => {
     await expect(posShiftActions(page)).toBeVisible({ timeout: 15_000 });
     await expect(page.getByTestId('pos-close-shift')).toBeHidden();
     await selectPosCloseShift(page);
-    await expect(page.getByTestId('close-shift-modal')).toBeVisible();
+    const closeShiftDialog = page.getByRole('dialog', { name: /^(Cierre de Caja|Close Shift)$/ });
+    await expect(closeShiftDialog).toBeVisible();
     await page.keyboard.press('Escape');
-    await expect(page.getByTestId('close-shift-modal')).toBeHidden();
+    await expect(closeShiftDialog).toBeHidden();
     await expect(posShiftActions(page)).toBeVisible();
   });
 });

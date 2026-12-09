@@ -88,6 +88,7 @@ async function runAuthSetup(environment, proof, browserMode = 'headless') {
       },
     },
     './auth-login.mjs': {},
+    './auth-tenant-pin.mjs': {},
     '../utils/environment.mjs': {
       resolveEnvironment: (value) => value,
       resolveE2EConfig: () => target,

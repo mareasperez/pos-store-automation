@@ -7,12 +7,14 @@
  * Fixed: docs/KNOWN_GAPS.md gap #10 (Cash Receipt Currency Contract Is Not Wired Through).
  *
  * Uses a non-cash-drawer USD payment method (requiresShiftCount=false) on purpose, so this test
- * doesn't depend on an open shift and can run in the default parallel suite.
+ * doesn't depend on an open shift and can run in the default parallel suite. The USD method and
+ * exchange rate are created when the tenant doesn't have them yet.
  */
 import { type Page } from '@playwright/test';
 import { expect, expectHttpError, parallelDescribe, test } from '@fixtures';
 import { config } from '@config';
 import { requireCredentialsOrSkip } from '../../support/flows/auth.flow';
+import { ensureUsdExchangeRate, ensureUsdNonDrawerMethod } from '../../support/flows/payment.flow';
 import { buildApiHeaders } from '../../utils/apiHeaders';
 
 test.setTimeout(60_000);
@@ -46,19 +48,6 @@ async function getTenantBaseCurrency(page: Page, headers: Record<string, string>
   return settings.currency;
 }
 
-async function getTenantExchangeRates(page: Page, headers: Record<string, string>) {
-  const tenantRes = await page.request.get(`${config.apiRoot}/tenants/${config.tenantId}`, {
-    headers,
-  });
-  expect(
-    tenantRes.ok(),
-    `GET /tenants/${config.tenantId} failed: ${tenantRes.status()}`
-  ).toBeTruthy();
-  return (await tenantRes.json()) as {
-    exchangeRates?: Record<string, { rate: number }>;
-  };
-}
-
 parallelDescribe('@regression @pos @cash-receipts @currency @session-mc-20260909', () => {
   test('@regression creating a cash receipt fully in USD must preserve USD, not the tenant base currency', async ({
     page,
@@ -66,20 +55,8 @@ parallelDescribe('@regression @pos @cash-receipts @currency @session-mc-20260909
     requireCredentialsOrSkip('cash receipt currency mismatch');
 
     const headers = await buildApiHeaders(page);
-    const methods = await getPaymentMethods(page, headers);
-
-    const usdMethod = methods.find(
-      (m) => m.active && m.currency === 'USD' && !m.requiresShiftCount
-    );
-    test.skip(
-      !usdMethod,
-      'No active non-cash-drawer USD payment method in the test tenant ' +
-        '(need requiresShiftCount=false, e.g. a USD transfer/card method).'
-    );
-
-    const tenant = await getTenantExchangeRates(page, headers);
-    const usdRate = tenant.exchangeRates?.USD?.rate;
-    test.skip(!usdRate, 'No active USD exchange rate configured for the test tenant.');
+    const usdMethod = await ensureUsdNonDrawerMethod(page);
+    const usdRate = await ensureUsdExchangeRate(page);
 
     const createRes = await page.request.post(`${config.apiRoot}/cash-receipts`, {
       headers: { ...headers, 'Content-Type': 'application/json' },
@@ -167,11 +144,7 @@ parallelDescribe('@regression @pos @cash-receipts @currency @session-mc-20260909
     requireCredentialsOrSkip('cash receipt currency mismatch');
 
     const headers = await buildApiHeaders(page);
-    const methods = await getPaymentMethods(page, headers);
-    const usdMethod = methods.find(
-      (m) => m.active && m.currency === 'USD' && !m.requiresShiftCount
-    );
-    test.skip(!usdMethod, 'No active non-cash-drawer USD payment method in the test tenant.');
+    const usdMethod = await ensureUsdNonDrawerMethod(page);
 
     const createRes = await page.request.post(`${config.apiRoot}/cash-receipts`, {
       headers: { ...headers, 'Content-Type': 'application/json' },
@@ -196,11 +169,7 @@ parallelDescribe('@regression @pos @cash-receipts @currency @session-mc-20260909
 
     const headers = await buildApiHeaders(page);
     const baseCurrency = await getTenantBaseCurrency(page, headers);
-    const methods = await getPaymentMethods(page, headers);
-    const usdMethod = methods.find(
-      (m) => m.active && m.currency === 'USD' && !m.requiresShiftCount
-    );
-    test.skip(!usdMethod, 'No active non-cash-drawer USD payment method in the test tenant.');
+    const usdMethod = await ensureUsdNonDrawerMethod(page);
 
     // Declares the tenant base currency but pays with a USD payment method — must be rejected.
     const createRes = await page.request.post(`${config.apiRoot}/cash-receipts`, {

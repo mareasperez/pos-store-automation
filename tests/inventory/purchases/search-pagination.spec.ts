@@ -9,6 +9,7 @@
 import { type Page } from '@playwright/test';
 import { expect, parallelDescribe, test } from '@fixtures';
 import { requireCredentialsOrSkip } from '../../../support/flows/auth.flow';
+import { ensurePurchaseReceiptCount } from '../../../support/flows/purchases.flow';
 
 const PURCHASES_URL = /\/api\/inventory\/purchase-receipts/;
 const SEARCH_DEBOUNCE_MS = 600; // 500 ms debounce + small buffer
@@ -31,6 +32,16 @@ async function gotoAndAwaitInitialLoad(page: Page) {
 }
 
 // ── tests ────────────────────────────────────────────────────────────────────
+
+test.beforeAll(async ({ browser, workerStorageState }) => {
+  requireCredentialsOrSkip('purchase history search and pagination');
+  const context = await browser.newContext({ storageState: workerStorageState });
+  const page = await context.newPage();
+  // Default page size is 20; one extra receipt guarantees a second page. The owned receipts
+  // also give the supplier filter a real option on a freshly seeded tenant.
+  await ensurePurchaseReceiptCount(page, 21);
+  await context.close();
+});
 
 parallelDescribe('Purchase history — search', () => {
   test.beforeEach(() => {
@@ -111,8 +122,7 @@ parallelDescribe('Purchase history — pagination', () => {
     await gotoAndAwaitInitialLoad(page);
 
     const nextButton = page.getByTestId('pagination-next');
-    const isEnabled = await nextButton.isEnabled();
-    test.skip(!isEnabled, 'Only one page of results — next page not applicable');
+    await expect(nextButton).toBeEnabled();
 
     const nextPageResponse = page.waitForResponse(
       (r) =>
@@ -132,8 +142,7 @@ parallelDescribe('Purchase history — pagination', () => {
     await gotoAndAwaitInitialLoad(page);
 
     const nextButton = page.getByTestId('pagination-next');
-    const isEnabled = await nextButton.isEnabled();
-    test.skip(!isEnabled, 'Only one page of results — pagination not applicable');
+    await expect(nextButton).toBeEnabled();
 
     await nextButton.click();
     await page.waitForResponse(

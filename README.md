@@ -857,6 +857,36 @@ To run against deployed dev, configure `dev.env` or `.env.dev` once, then use
 `--env dev` for auth setup and the runner; no URL or tenant shell assignments
 are required.
 
+### Reproducible local baseline after a database reset
+
+The seed creates only identity: the fixed `TEST_TENANT_ID` tenant, the `TEST_USERNAME[_2|_3]`
+users with ADMIN membership, and the `E2E_PLATFORM_ADMIN_*` global admin. Specs create their own
+business data. For example, the payment-integrity spec creates the USD rate (36.5) when it is
+missing and validates it when present, and purchase pagination creates the receipts it needs.
+
+```powershell
+# 1. Start the API with .env.local layered over .env (quote the -P argument in PowerShell)
+cd backend/mystore-api; .\gradlew.bat bootRun "-PenvFile=.env.local"; cd ../..
+#    or the optional wrapper, which also validates the E2E-safe values first:
+#    pwsh ./scripts/local/run-backend-local.ps1 -EnvFile .env.local -E2E
+#    or the VS Code launch configuration "mystore-api (.env.local)"
+# 2. Seed or refresh the identity baseline (idempotent; asks which env file holds the local DB)
+pwsh ./scripts/local/seed-e2e-local.ps1
+# 3. Capture auth state, then run specs
+cd e2e; npm run test:auth:setup -- --env local
+```
+
+`backend/mystore-api/.env.local` must be self-sufficient for E2E: `SPRING_PROFILES_ACTIVE=local`,
+a local `SPRING_DATASOURCE_URL`, `SPRING_FLYWAY_ENABLED=false`, `APP_SENTRY_ENABLED=false`, an
+empty `SENTRY_DSN`, `APP_SECURITY_CAPTCHA_ENABLED=false`, `EMAIL_PROVIDER=smtp`, a loopback
+`SMTP_HOST` with a closed port such as `SMTP_PORT=2`, and
+`SPRING_DATASOURCE_HIKARI_MAXIMUM_POOL_SIZE=12`. The wrapper with `-E2E` refuses to start when
+these are unsafe and never overrides them; the seed rejects non-local database and API hosts.
+The seed SQL lives in
+`backend/mystore-api/sql/scripts/e2e-seed-*.sql`. Credentials come from the git-ignored
+`e2e/local.env`; see `.env.example` for the keys. Run Flyway migrations first when the database
+was restored from an older dump.
+
 ### Production Sandbox Smoke
 
 Production E2E is allowed only against the dedicated fake-data tenant and requires an explicit

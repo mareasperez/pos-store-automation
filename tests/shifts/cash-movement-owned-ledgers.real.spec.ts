@@ -265,7 +265,7 @@ serialDescribe('@configured-target @cash-movement-owned-ledgers', () => {
     verifyTarget();
   });
 
-  test('modern and legacy supplier payments reference owned payable sources including void', async ({
+  test('modern supplier payments reference owned payable sources including void', async ({
     page,
   }) => {
     const { verifyTarget, method, currency } = await preflight(page, [
@@ -276,9 +276,9 @@ serialDescribe('@configured-target @cash-movement-owned-ledgers', () => {
       'suppliers:create',
       'purchases:create',
       'payables:view',
-      'payables:pay',
-      'payables:void_payment',
       'supplier_payments:create',
+      'supplier_payments:view',
+      'supplier_payments:void',
       'settings:general:view',
     ]);
     const marker = `E2E-PAY-${randomUUID()}`;
@@ -331,6 +331,7 @@ serialDescribe('@configured-target @cash-movement-owned-ledgers', () => {
 
     const beforeModern = await activeShift(page);
     const modern = await post<{
+      id: number;
       supplierId: number;
       paymentMethods: { id: number; paymentMethodId: number; amount: number }[];
       lines: { payableId: number; appliedAmount: number }[];
@@ -365,50 +366,59 @@ serialDescribe('@configured-target @cash-movement-owned-ledgers', () => {
       'SUPPLIER_PAYMENT_PAYMENT_METHOD',
       modern.paymentMethods[0].id
     );
-
-    const beforeLegacy = await activeShift(page);
-    const legacy = await post<{ id: number; payableId: number; amount: number }>(
-      page,
-      `/payables/${payable.id}/payments`,
-      { paymentMethodId: method.id, amount: 7, notes: marker },
-      201,
-      randomUUID()
-    );
-    expect(legacy.payableId).toBe(payable.id);
-    expect(Number(legacy.amount)).toBe(7);
-    assertAddedMovement(
-      beforeLegacy,
-      await activeShift(page),
-      method,
-      'OUT',
-      7,
-      'PAYABLE_PAYMENT',
-      legacy.id
-    );
-
-    const beforeVoid = await activeShift(page);
-    const voided = await post<{ id: number; payableId: number; voidedAt: string | null }>(
-      page,
-      `/payables/${payable.id}/payments/${legacy.id}/void`,
-      { reason: `${marker} void` },
-      200
-    );
-    expect(voided.id).toBe(legacy.id);
-    expect(voided.payableId).toBe(payable.id);
-    expect(voided.voidedAt).toBeTruthy();
-    assertAddedMovement(
-      beforeVoid,
-      await activeShift(page),
-      method,
-      'IN',
-      7,
-      'PAYABLE_PAYMENT_VOID',
-      legacy.id
-    );
     const reloaded = await get<Payable[]>(page, `/payables?supplierId=${supplier.id}`);
     expect(reloaded).toHaveLength(1);
     expect(reloaded[0].id).toBe(payable.id);
     expect(Number(reloaded[0].paidAmount)).toBe(10);
+
+    const beforeModernVoid = await activeShift(page);
+    const modernVoidReason = `${marker} modern payment correction`;
+
+    await page.goto('/purchases/supplier-payments');
+    await expect(page.getByRole('heading', { name: 'Pagos a proveedores' })).toBeVisible();
+    await page.getByLabel('Buscar').fill(marker);
+    const modernPaymentRow = page.getByRole('row').filter({ hasText: marker });
+    await expect(modernPaymentRow).toBeVisible();
+    await modernPaymentRow.getByRole('button', { name: 'Ver detalle' }).click();
+
+    const paymentDetailsDialog = page.getByRole('dialog');
+    const voidAction = paymentDetailsDialog.getByRole('button', { name: 'Anular pago' });
+    await expect(voidAction).toBeVisible();
+    await voidAction.click();
+
+    const voidConfirmation = page.getByRole('alertdialog');
+    await expect(voidConfirmation).toBeVisible();
+    await voidConfirmation.getByLabel('Motivo').fill(modernVoidReason);
+    await voidConfirmation.getByRole('button', { name: 'Anular pago' }).click();
+
+    await expect(paymentDetailsDialog.getByText('Anulado', { exact: true })).toBeVisible();
+    await expect(paymentDetailsDialog).toContainText(modernVoidReason);
+
+    const voidedModern = await get<{
+      id: number;
+      status: string;
+      voidReason: string;
+      voidedAt: string | null;
+    }>(page, `/supplier-payments/${modern.id}`);
+    expect(voidedModern).toMatchObject({
+      id: modern.id,
+      status: 'VOIDED',
+      voidReason: modernVoidReason,
+    });
+    expect(voidedModern.voidedAt).toBeTruthy();
+    assertAddedMovement(
+      beforeModernVoid,
+      await activeShift(page),
+      method,
+      'IN',
+      10,
+      'SUPPLIER_PAYMENT_PAYMENT_METHOD_VOID',
+      modern.paymentMethods[0].id
+    );
+
+    const afterModernVoid = await get<Payable[]>(page, `/payables?supplierId=${supplier.id}`);
+    expect(afterModernVoid).toHaveLength(1);
+    expect(Number(afterModernVoid[0].paidAmount)).toBe(0);
     verifyTarget();
   });
 });

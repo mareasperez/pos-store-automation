@@ -13,6 +13,7 @@ import {
   getReceivableBalance,
   registerCollectionPayment,
 } from '../../support/flows/receivables.flow';
+import { ensureActiveShiftFromPos } from '../../utils/shift';
 
 test.setTimeout(60_000);
 
@@ -25,6 +26,8 @@ parallelDescribe('@regression @customers @customer-collections', () => {
     const debtor = await findExistingDebtor(page);
     test.skip(!debtor, 'No customer with an outstanding balance in the test tenant.');
 
+    // Collections are recorded against the cashier's open shift.
+    await ensureActiveShiftFromPos(page);
     const balanceBefore = await getReceivableBalance(page, debtor!.customerId);
 
     // Pay half the debt so this always fits within the customer's actual balance.

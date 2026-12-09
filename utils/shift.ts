@@ -72,6 +72,15 @@ export async function openShiftIfPrompted(page: Page): Promise<void> {
   await expect(confirmButton).toBeAttached({ timeout: 20_000 });
 }
 
+/**
+ * Guarantees the current cashier has an open shift before API-driven steps that require one.
+ * Specs must not rely on an earlier UI sale in the same worker having opened it.
+ */
+export async function ensureActiveShiftFromPos(page: Page): Promise<void> {
+  await page.goto('/pos?lng=es', { waitUntil: 'domcontentloaded' });
+  await openShiftIfPrompted(page);
+}
+
 /** True when the tenant currently has an open shift. */
 export async function hasActiveShift(page: Page): Promise<boolean> {
   const headers = await buildApiHeaders(page);
