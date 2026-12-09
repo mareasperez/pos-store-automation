@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Make the local baseline reproducible after a database reset. `ensureUsdExchangeRate` creates
+  the tenant USD rate when it is missing and validates it when present. Purchase pagination creates
+  21 owned receipts, which also gives the supplier filter a supplier. Payment integrity creates an
+  owned stocked product when the tenant has none. Verified 6/6 on a freshly seeded empty tenant.
+
 - Remove the retired legacy payable payment/void route section from the owned-ledger supplier
   spec; modern supplier payments and their voids remain covered (LEGACY-RETIRE). Real execution
   remains pending.
