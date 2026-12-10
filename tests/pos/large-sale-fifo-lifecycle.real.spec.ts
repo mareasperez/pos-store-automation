@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import * as XLSX from 'xlsx';
 import type { Page } from '@playwright/test';
 import { config } from '@config';
@@ -127,19 +128,21 @@ async function importWorkbook(
   workbook: Buffer,
   fields: Record<string, string> = {}
 ): Promise<ImportResult> {
-  const response = await page.request.post(`${config.apiRoot}${path}`, {
-    headers: await buildApiHeaders(page),
-    multipart: {
-      file: {
-        name: fileName,
-        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        buffer: workbook,
+  return test.step(`POST ${path}`, async () => {
+    const response = await page.request.post(`${config.apiRoot}${path}`, {
+      headers: await buildApiHeaders(page),
+      multipart: {
+        file: {
+          name: fileName,
+          mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+          buffer: workbook,
+        },
+        ...fields,
       },
-      ...fields,
-    },
+    });
+    expect(response.ok(), `POST ${path}: ${response.status()} ${await response.text()}`).toBe(true);
+    return (await response.json()) as ImportResult;
   });
-  expect(response.ok(), `POST ${path}: ${response.status()} ${await response.text()}`).toBe(true);
-  return (await response.json()) as ImportResult;
 }
 
 async function receiveSecondLot(page: Page, fixture: FractionalFixture): Promise<void> {
@@ -276,6 +279,7 @@ test('@serial @configured-target @pos large multi-lot sale keeps FIFO through vo
   await ensureActiveShiftFromPos(page);
   await fractionalPreflight(page, REQUIRED_PERMISSIONS);
   const fixture = await seedFractional(page, []);
+  const productPrefix = `FIFO-${randomUUID()}`;
   const presentationTypes = await api<{
     content: { id: number; name: string; isDivisible: boolean; abbreviation: string }[];
   }>(page, '/presentation-types');
@@ -287,25 +291,35 @@ test('@serial @configured-target @pos large multi-lot sale keeps FIFO through vo
   const productResult = await importWorkbook(
     page,
     '/import/products/create',
-    `${fixture.prefix}-products.xlsx`,
-    productWorkbook(fixture.prefix, unit!.name)
+    `${productPrefix}-products.xlsx`,
+    productWorkbook(productPrefix, unit!.name)
   );
   expect(productResult.successCount).toBe(LINE_COUNT);
   expect(productResult.failureCount).toBe(0);
 
   const expectedNames = Array.from(
     { length: LINE_COUNT },
-    (_, index) => `${fixture.prefix}-${index}`
+    (_, index) => `${productPrefix}-${index}`
   );
+  const expectedNameSet = new Set(expectedNames);
   const presentations = await api<ImportedPresentation[]>(page, '/product-presentations/all');
+  const importedBasePresentations = presentations.filter(
+    (presentation) =>
+      presentation.isBasePresentation && expectedNameSet.has(presentation.productName)
+  );
+  expect(
+    importedBasePresentations,
+    'Exactly one imported base presentation per product'
+  ).toHaveLength(LINE_COUNT);
   const basePresentationByName = new Map(
-    presentations
-      .filter((presentation) => presentation.isBasePresentation)
-      .map((presentation) => [presentation.productName, presentation])
+    importedBasePresentations.map((presentation) => [presentation.productName, presentation])
   );
   fixture.items = expectedNames.map((name) => {
     const presentation = basePresentationByName.get(name);
     expect(presentation, `Imported base presentation for ${name}`).toBeTruthy();
+    expect(Number(presentation!.conversionFactor), `${name}: imported base factor`).toBe(1);
+    expect(Number(presentation!.price), `${name}: imported sale price`).toBe(PRICE);
+    expect(Number(presentation!.cost), `${name}: imported catalog cost`).toBe(FIRST_LOT_COST);
     return { id: presentation!.productId, name, presentation: presentation! };
   });
   expect(new Set(fixture.items.map((item) => item.id)).size).toBe(LINE_COUNT);
@@ -314,12 +328,13 @@ test('@serial @configured-target @pos large multi-lot sale keeps FIFO through vo
   const inventoryResult = await importWorkbook(
     page,
     `/import/inventory/create`,
-    `${fixture.prefix}-initial-stock.xlsx`,
-    inventoryWorkbook(fixture.prefix, unit!.name),
+    `${productPrefix}-initial-stock.xlsx`,
+    inventoryWorkbook(productPrefix, unit!.name),
     { warehouseId: String(fixture.warehouse.id) }
   );
   expect(inventoryResult.successCount).toBe(LINE_COUNT);
   expect(inventoryResult.failureCount).toBe(0);
+  await expectStock(page, fixture, Array(LINE_COUNT).fill(FIRST_LOT_QUANTITY));
 
   await receiveSecondLot(page, fixture);
   await expectStock(page, fixture, Array(LINE_COUNT).fill(STOCK_BEFORE_SALE));

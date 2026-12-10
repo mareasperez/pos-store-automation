@@ -174,6 +174,26 @@ inventory valuation are not independently inspected (valuation is implied from C
 Verified against configured dev on 2026-11-16: **2 passed**, one worker, zero retries.
 Earlier setup failures are not passing lifecycle runs.
 
+### Large-sale FIFO lifecycle
+
+```powershell
+npm run test:serial -- --env local large-sale-fifo-lifecycle.real.spec.ts --project=chromium-authenticated --workers=1 --retries=0 --reporter=list
+```
+
+The scenario imports 60 uniquely named products using a full UUID in their SKUs.
+It checks each imported base presentation's factor, sale price and catalog cost,
+then verifies two units of initial stock per product before receiving five more.
+Selling three units must consume two at `0.01` and one at `3.00`, for total COGS
+of `181.20`. Void, resale and partial-return assertions retain that same FIFO
+contract; the catalog cost alone is not evidence that a stock cost layer exists.
+
+Each import has a separate `POST /import/...` Playwright step so the trace/report
+shows product-import and inventory-import durations independently. The spec opens
+a cashier shift through the POS only if one is missing and leaves it open. It
+retains its fixtures and must not run concurrently with the same cashier.
+Remote execution requires separate authorization and target-specific auth state;
+test discovery and static checks do not prove a passing remote lifecycle run.
+
 ### Offline serial-repair helper checks
 
 These in-memory tests intercept application requests and use synthetic configuration. The preload
