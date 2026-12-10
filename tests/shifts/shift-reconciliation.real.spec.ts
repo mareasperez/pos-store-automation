@@ -13,7 +13,6 @@ import { type Page } from '@playwright/test';
 import { authStateFile, expect, serialDescribe, test } from '@fixtures';
 import { config } from '@config';
 import { buildApiHeaders } from '../../utils/apiHeaders';
-import { posShiftActions, selectPosCloseShift } from '../../utils/shift';
 
 test.use({ storageState: authStateFile(0) });
 test.setTimeout(180_000);
@@ -138,7 +137,9 @@ async function openShiftFromPos(page: Page, initialCash: number): Promise<void> 
   await page.getByTestId('shift-open-submit').click();
 
   expect((await openResponse).status()).toBe(200);
-  await expect(posShiftActions(page)).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('[data-testid="pos-confirm-sale"]:visible')).toBeVisible({
+    timeout: 15_000,
+  });
 }
 
 /** Adds the product to cart, pays the exact total in cash, and returns the sale total. */
@@ -178,41 +179,40 @@ async function makeSimpleCashSale(page: Page, productName: string): Promise<numb
   return Number(sale.total);
 }
 
-/**
- * Closes the shift from the POS header, typing the CASH counted amount to match the server's own
- * expected value (payment-reconciliation-counted-{id} / -expected-{id} test ids) so the shift
- * closes with zero discrepancy — not just a note bypassing the block.
- */
-async function closeShiftFromPos(page: Page, cashPaymentMethodId: number): Promise<void> {
-  await page.goto('/pos?lng=es', { waitUntil: 'domcontentloaded' });
+async function closeShiftFromShiftsPage(page: Page, shift: ActiveShift): Promise<void> {
+  await page.goto('/shifts?lng=es', { waitUntil: 'domcontentloaded' });
+  await page.getByTestId(`shift-actions-${shift.id}`).click();
+  await page.getByTestId(`shift-close-btn-${shift.id}`).click();
 
-  await selectPosCloseShift(page);
-
-  const closeDialog = page.getByTestId('close-shift-modal');
-  await expect(closeDialog).toBeVisible({ timeout: 10_000 });
-
-  const expectedInput = closeDialog.getByTestId(
-    `payment-reconciliation-expected-${cashPaymentMethodId}`
-  );
-  await expect(expectedInput).toBeVisible({ timeout: 15_000 });
-  const expectedText = (await expectedInput.inputValue()).replace(/[^\d.]/g, '');
-
-  await closeDialog
-    .getByTestId(`payment-reconciliation-counted-${cashPaymentMethodId}`)
-    .fill(expectedText);
-
+  const closeDialog = page.getByRole('dialog', { name: /^(Cierre de Caja|Close Shift)$/ });
   const submitBtn = closeDialog.getByTestId('shift-close-submit');
   await expect(submitBtn).toBeEnabled({ timeout: 15_000 });
+
+  for (const { paymentMethodId, expectedAmount } of shift.paymentReconciliations) {
+    await closeDialog
+      .getByTestId(`payment-reconciliation-counted-${paymentMethodId}`)
+      .fill(String(expectedAmount));
+  }
+  await closeDialog.getByLabel(/Nota de cierre|Closing note/i).fill('E2E reconciliation check');
 
   const closeResponse = page.waitForResponse(
     (r) =>
       r.request().method() === 'POST' &&
-      r.url().includes('/api/shifts') &&
-      r.url().endsWith('/close'),
+      new URL(r.url()).pathname === `/api/shifts/${shift.id}/close`,
     { timeout: 20_000 }
   );
   await submitBtn.click();
-  expect((await closeResponse).status()).toBe(200);
+  const response = await closeResponse;
+  expect(response.status(), await response.text()).toBe(200);
+  expect(await response.json()).toMatchObject({
+    id: shift.id,
+    status: 'CLOSED',
+    paymentReconciliations: expect.arrayContaining(
+      shift.paymentReconciliations.map(({ paymentMethodId }) =>
+        expect.objectContaining({ paymentMethodId, difference: 0 })
+      )
+    ),
+  });
 }
 
 serialDescribe('@real @manual @shifts @shift-serial @shift-reconciliation', () => {
@@ -254,6 +254,6 @@ serialDescribe('@real @manual @shifts @shift-serial @shift-reconciliation', () =
         `computed ${cashRow!.expectedAmount} as the expected CASH amount.`
     ).toBeCloseTo(expectedCash, 1);
 
-    await closeShiftFromPos(page, cashRow!.paymentMethodId);
+    await closeShiftFromShiftsPage(page, shift!);
   });
 });

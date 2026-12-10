@@ -4,6 +4,7 @@ import { config } from '@config';
 import { expect, serialDescribe, test } from '@fixtures';
 import { assertConfiguredTarget } from '../../support/flows/target.flow';
 import { buildApiHeaders } from '../../utils/apiHeaders';
+import { ensureActiveShiftFromPos } from '../../utils/shift';
 
 test.setTimeout(120_000);
 
@@ -119,6 +120,7 @@ async function preflight(page: Page, permissions: string[]) {
   });
   const actor = await get<{ permissions: string[] }>(page, '/me');
   expect(actor.permissions).toEqual(expect.arrayContaining(permissions));
+  await ensureActiveShiftFromPos(page);
   const shift = await activeShift(page);
   const settings = await get<{ currency: string }>(page, `/tenants/${config.tenantId}/settings`);
   const methods = await get<Method[]>(page, '/payment-methods');

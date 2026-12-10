@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { config } from '@config';
 import { expect, test } from '@fixtures';
 import { buildApiHeaders } from '../../utils/apiHeaders';
+import { ensureActiveShiftFromPos } from '../../utils/shift';
 import {
   api,
   fractionalPreflight,
@@ -272,6 +273,7 @@ async function expectFifoCogs(page: Page, saleId: number): Promise<void> {
 test('@serial @configured-target @pos large multi-lot sale keeps FIFO through void, resale and partial return', async ({
   page,
 }) => {
+  await ensureActiveShiftFromPos(page);
   await fractionalPreflight(page, REQUIRED_PERMISSIONS);
   const fixture = await seedFractional(page, []);
   const presentationTypes = await api<{

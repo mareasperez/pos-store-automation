@@ -500,7 +500,27 @@ test('@serial @configured-target @fractional C5 separate discounted sale UI void
   await stockIs(page, fixture, item, 10);
   const reversed = await shiftLedger(page);
   expect(cashCents(reversed, fixture)).toBe(cashCents(before, fixture));
-  expect(reversed.cashMovements).toEqual(before.cashMovements);
+  expect(reversed.cashMovements).toEqual(expect.arrayContaining(posted.cashMovements));
+  const salePayments = posted.salesPayments.filter((entry) => entry.saleId === sale.id);
+  const postedMovementIds = new Set(posted.cashMovements.map((entry) => entry.id));
+  const addedMovements = reversed.cashMovements.filter(
+    (entry) => !postedMovementIds.has(entry.id)
+  ) as SalePaymentMovement[];
+  expect(addedMovements).toHaveLength(salePayments.length);
+  for (const payment of salePayments) {
+    const reversalMovements = addedMovements.filter(
+      (entry) => entry.sourceType === 'SALE_PAYMENT_VOID' && entry.sourceReferenceId === payment.id
+    );
+    expect(reversalMovements).toHaveLength(1);
+    expect(reversalMovements[0]).toMatchObject({
+      amount: payment.amount,
+      type: 'OUT',
+      paymentMethodId: fixture.cash.id,
+      currency: 'NIO',
+      sourceType: 'SALE_PAYMENT_VOID',
+      sourceReferenceId: payment.id,
+    });
+  }
   expect(reversed.salesPayments.filter((entry) => entry.saleId === sale.id)).toHaveLength(0);
   const reversedFinancials = await financials(page, fixture);
   expect(reversedFinancials).toHaveLength(2);
