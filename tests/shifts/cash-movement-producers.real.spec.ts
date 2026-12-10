@@ -78,20 +78,19 @@ function assertReceiptShift(
 ): void {
   expect(after.id).toBe(before.id);
   const added = addedMovements(before, after);
+  expect(added).toHaveLength(1);
+  expect(added[0]).toMatchObject({
+    type: 'IN',
+    paymentMethodId: method.id,
+    currency: method.currency,
+    reason: `Cash receipt #${receipt.id} receipt #${receipt.receiptNumber}`,
+    sourceType: 'CASH_RECEIPT_PAYMENT_METHOD',
+    sourceReferenceId: receipt.paymentMethods[0].id,
+  });
+  expect(Number(added[0].amount)).toBe(13.25);
   if (counted) {
-    expect(added).toHaveLength(1);
-    expect(added[0]).toMatchObject({
-      type: 'IN',
-      paymentMethodId: method.id,
-      currency: method.currency,
-      reason: `Cash receipt #${receipt.id} receipt #${receipt.receiptNumber}`,
-      sourceType: 'CASH_RECEIPT_PAYMENT_METHOD',
-      sourceReferenceId: receipt.paymentMethods[0].id,
-    });
-    expect(Number(added[0].amount)).toBe(13.25);
     expect(expectedCents(after, method.id) - expectedCents(before, method.id)).toBe(1325);
   } else {
-    expect(added).toEqual([]);
     expect(after.paymentReconciliations).toEqual(before.paymentReconciliations);
   }
 }
@@ -145,9 +144,9 @@ async function preflight(page: Page, permissions: string[]) {
 
 serialDescribe('@configured-target @cash-movement-producers', () => {
   for (const counted of [true, false]) {
-    test(`receipt creation ${counted ? 'adds one counted IN' : 'adds no non-counted movement'}`, async ({
-      page,
-    }) => {
+    test(`receipt creation ${
+      counted ? 'adds one counted IN' : 'adds one non-counted IN without changing expected cash'
+    }`, async ({ page }) => {
       const {
         assertTargetRequests,
         shift: before,

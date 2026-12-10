@@ -146,6 +146,7 @@ async function receiveSecondLot(page: Page, fixture: FractionalFixture): Promise
     name: `${fixture.prefix}-Supplier`,
     active: true,
     paymentTerm: 'CREDIT',
+    creditTermDays: 1,
   });
   const receipt = await api<{ id: number }>(page, '/inventory/purchase-receipts', 'POST', {
     supplierId: supplier.id,

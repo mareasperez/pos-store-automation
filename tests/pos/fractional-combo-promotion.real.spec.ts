@@ -10,6 +10,8 @@ import {
   seedFractional,
   shiftLedger,
   stockIs,
+  type FractionalSale,
+  type ShiftLedger,
 } from '../../support/flows/fractional.flow';
 import {
   createPromotionViaApi,
@@ -21,6 +23,42 @@ test.setTimeout(300_000);
 test.beforeEach(async ({ page }) => {
   await fractionalPreflight(page);
 });
+
+type SalePaymentMovement = ShiftLedger['cashMovements'][number] & {
+  sourceType: string | null;
+  sourceReferenceId: number | null;
+};
+
+function expectImmediateSalePaymentMovements(
+  before: ShiftLedger,
+  after: ShiftLedger,
+  sale: FractionalSale,
+  paymentMethodId: number
+): void {
+  const salePayments = after.salesPayments.filter((entry) => entry.saleId === sale.id);
+  expect(salePayments).toHaveLength(sale.payments.length);
+  const previousMovementIds = new Set(before.cashMovements.map((entry) => entry.id));
+  const addedMovements = after.cashMovements.filter(
+    (entry) => !previousMovementIds.has(entry.id)
+  ) as SalePaymentMovement[];
+  expect(addedMovements).toHaveLength(salePayments.length);
+
+  for (const payment of salePayments) {
+    const linkedMovements = addedMovements.filter(
+      (entry) => entry.sourceType === 'SALE_PAYMENT' && entry.sourceReferenceId === payment.id
+    );
+    expect(linkedMovements).toHaveLength(1);
+    expect(linkedMovements[0]).toMatchObject({
+      amount: payment.amount,
+      type: 'IN',
+      paymentMethodId,
+      currency: 'NIO',
+      reason: `Immediate sale #${sale.saleNumber}`,
+      sourceType: 'SALE_PAYMENT',
+      sourceReferenceId: payment.id,
+    });
+  }
+}
 
 test('@serial @configured-target @fractional creates and sells a fractional recipe as a whole combo', async ({
   page,
@@ -127,7 +165,7 @@ test('@serial @configured-target @fractional creates and sells a fractional reci
   await stockIs(page, fixture, first, 9.6875);
   await stockIs(page, fixture, second, 9.75);
   const after = await shiftLedger(page);
-  expect(after.cashMovements).toEqual(before.cashMovements);
+  expectImmediateSalePaymentMovements(before, after, sale, fixture.cash.id);
   expect(after.salesPayments.filter((entry) => entry.saleId === sale.id)).toEqual([
     expect.objectContaining({ amount: 5.13 }),
   ]);

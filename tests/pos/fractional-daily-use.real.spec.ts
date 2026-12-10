@@ -123,6 +123,9 @@ const test = base.extend<{
   },
 });
 
+// TODO: In parallel DEV runs, a cold catalog download sometimes outlasted the POS's
+// 10-second suggestion wait. Verify gzip in DEV, measure time to the full response body,
+// and rerun with three workers and zero retries before changing wait behavior.
 test.describe.configure({ mode: 'parallel' });
 test.setTimeout(180_000);
 test.use({ viewport: { width: 1280, height: 960 } });

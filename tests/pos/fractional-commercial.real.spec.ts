@@ -30,6 +30,42 @@ test.use({ viewport: { width: 1280, height: 960 } });
 
 test.beforeEach(async ({ page }) => fractionalPreflight(page));
 
+type SalePaymentMovement = ShiftLedger['cashMovements'][number] & {
+  sourceType: string | null;
+  sourceReferenceId: number | null;
+};
+
+function expectImmediateSalePaymentMovements(
+  before: ShiftLedger,
+  after: ShiftLedger,
+  sale: FractionalSale,
+  paymentMethodId: number
+): void {
+  const salePayments = after.salesPayments.filter((entry) => entry.saleId === sale.id);
+  expect(salePayments).toHaveLength(sale.payments.length);
+  const previousMovementIds = new Set(before.cashMovements.map((entry) => entry.id));
+  const addedMovements = after.cashMovements.filter(
+    (entry) => !previousMovementIds.has(entry.id)
+  ) as SalePaymentMovement[];
+  expect(addedMovements).toHaveLength(salePayments.length);
+
+  for (const payment of salePayments) {
+    const linkedMovements = addedMovements.filter(
+      (entry) => entry.sourceType === 'SALE_PAYMENT' && entry.sourceReferenceId === payment.id
+    );
+    expect(linkedMovements).toHaveLength(1);
+    expect(linkedMovements[0]).toMatchObject({
+      amount: payment.amount,
+      type: 'IN',
+      paymentMethodId,
+      currency: 'NIO',
+      reason: `Immediate sale #${sale.saleNumber}`,
+      sourceType: 'SALE_PAYMENT',
+      sourceReferenceId: payment.id,
+    });
+  }
+}
+
 test('@serial @configured-target @fractional C1 precision, shortage, owned draft reload and exact deduction', async ({
   page,
 }) => {
@@ -142,7 +178,7 @@ for (const example of [
     expect(cashCents(after, fixture) - cashCents(before, fixture)).toBe(
       example.cents.reduce((sum, cents) => sum + cents, 0)
     );
-    expect(after.cashMovements).toEqual(before.cashMovements);
+    expectImmediateSalePaymentMovements(before, after, sale, fixture.cash.id);
     expect(after.salesPayments.filter((entry) => entry.saleId === sale.id)).toEqual([
       expect.objectContaining({ amount: Number(example.total) }),
     ]);
@@ -446,7 +482,7 @@ test('@serial @configured-target @fractional C5 separate discounted sale UI void
   await stockIs(page, fixture, item, 9.5);
   const posted = await shiftLedger(page);
   expect(cashCents(posted, fixture) - cashCents(before, fixture)).toBe(1100);
-  expect(posted.cashMovements).toEqual(before.cashMovements);
+  expectImmediateSalePaymentMovements(before, posted, sale, fixture.cash.id);
   expect(posted.salesPayments.filter((entry) => entry.saleId === sale.id)).toEqual([
     expect.objectContaining({ amount: 11 }),
   ]);
