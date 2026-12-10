@@ -32,7 +32,16 @@ const matchingProof = {
   },
 };
 
-async function runAuthSetup(environment, proof, browserMode = 'headless') {
+async function runAuthSetup(
+  environment,
+  proof,
+  {
+    browserMode = 'automatic',
+    loginConfig = { ok: true, json: async () => ({ captchaRequired: false }) },
+    credentials = true,
+    headlessSetting = '',
+  } = {}
+) {
   const calls = [];
   const target = {
     environment,
@@ -43,13 +52,15 @@ async function runAuthSetup(environment, proof, browserMode = 'headless') {
     env: {
       get TEST_USERNAME() {
         calls.push('credentials');
-        return 'dummy';
+        return credentials ? 'dummy' : '';
       },
       get TEST_PASSWORD() {
         calls.push('credentials');
-        return 'dummy';
+        return credentials ? 'dummy' : '';
       },
-      E2E_AUTH_NORMAL_CHROME: browserMode === 'normal' ? 'true' : 'false',
+      E2E_AUTH_HEADLESS:
+        headlessSetting ||
+        (browserMode === 'headless' ? 'true' : browserMode === 'headed' ? 'false' : ''),
       E2E_AUTH_CDP_URL: browserMode === 'cdp' ? 'http://localhost:9222' : '',
     },
   };
@@ -77,8 +88,8 @@ async function runAuthSetup(environment, proof, browserMode = 'headless') {
     'node:url': { fileURLToPath },
     '@playwright/test': {
       chromium: {
-        async launch() {
-          calls.push('launch');
+        async launch(options) {
+          calls.push(['launch', options]);
           throw new Error('stopped before browser launch');
         },
         async connectOverCDP() {
@@ -121,12 +132,23 @@ async function runAuthSetup(environment, proof, browserMode = 'headless') {
     process: {
       argv: [],
       env: {},
-      exit() {
-        throw new Error('unexpected exit');
+      exit(code) {
+        throw Object.assign(new Error(`process.exit(${code})`), { exitCode: code });
       },
+    },
+    async fetch(url, options) {
+      calls.push(['login-config', url, options]);
+      if (loginConfig instanceof Error) throw loginConfig;
+      return loginConfig;
     },
     console,
     URL,
+    AbortSignal: {
+      timeout(milliseconds) {
+        calls.push(['timeout', milliseconds]);
+        return { aborted: false };
+      },
+    },
     setTimeout,
   };
   try {
@@ -138,7 +160,7 @@ async function runAuthSetup(environment, proof, browserMode = 'headless') {
 }
 
 test('auth setup rejects unsafe local proxy proof before cleanup and browser launch', async () => {
-  for (const mode of ['headless', 'normal', 'cdp']) {
+  for (const mode of ['automatic', 'headless', 'cdp']) {
     for (const proof of [
       new Error('unreachable'),
       { ok: false },
@@ -155,7 +177,7 @@ test('auth setup rejects unsafe local proxy proof before cleanup and browser lau
         json: async () => ({ ...matchingProof, target: { ...matchingProof.target, port: '8082' } }),
       },
     ]) {
-      const { calls, error } = await runAuthSetup('local', proof, mode);
+      const { calls, error } = await runAuthSetup('local', proof, { browserMode: mode });
       assert.match(error.message, /local Vite API proxy target/i);
       assert.deepEqual(
         calls.map((entry) => (Array.isArray(entry) ? entry[0] : entry)),
@@ -165,7 +187,7 @@ test('auth setup rejects unsafe local proxy proof before cleanup and browser lau
   }
 });
 
-test('auth setup uses resolved target before cleanup and launch, and skips probing non-local', async () => {
+test('auth setup uses resolved target and login config before cleanup and launch', async () => {
   for (const environment of ['local', 'dev']) {
     const { calls, error, target } = await runAuthSetup(environment, {
       ok: true,
@@ -174,6 +196,16 @@ test('auth setup uses resolved target before cleanup and launch, and skips probi
     assert.equal(error.message, 'stopped before browser launch');
     assert.equal(calls[0][0], 'preflight');
     assert.equal(calls[0][1], target);
+    const configCall = calls.find((entry) => Array.isArray(entry) && entry[0] === 'login-config');
+    assert.equal(configCall[1], 'http://localhost:8081/api/auth/login-config');
+    assert.equal(configCall[2].method, 'GET');
+    assert.equal(configCall[2].credentials, 'omit');
+    assert.deepEqual(configCall[2].signal, { aborted: false });
+    assert.ok(
+      calls.some((entry) => Array.isArray(entry) && entry[0] === 'timeout' && entry[1] === 10_000)
+    );
+    const launchCall = calls.find((entry) => Array.isArray(entry) && entry[0] === 'launch');
+    assert.equal(launchCall[1].headless, true);
     if (environment === 'local') {
       assert.equal(calls[1][1], 'http://localhost:5179/__e2e/proxy-target');
       assert.equal(calls[1][2].credentials, 'omit');
@@ -181,8 +213,111 @@ test('auth setup uses resolved target before cleanup and launch, and skips probi
     assert.deepEqual(
       calls.map((entry) => (Array.isArray(entry) ? entry[0] : entry)),
       environment === 'local'
-        ? ['preflight', 'fetch', 'credentials', 'credentials', 'mkdir', 'cleanup', 'launch']
-        : ['preflight', 'credentials', 'credentials', 'mkdir', 'cleanup', 'launch']
+        ? [
+            'preflight',
+            'fetch',
+            'credentials',
+            'credentials',
+            'timeout',
+            'login-config',
+            'mkdir',
+            'cleanup',
+            'launch',
+          ]
+        : [
+            'preflight',
+            'credentials',
+            'credentials',
+            'timeout',
+            'login-config',
+            'mkdir',
+            'cleanup',
+            'launch',
+          ]
     );
   }
+});
+
+test('auth setup skips before login-config and browser startup when credentials are missing', async () => {
+  const { calls, error } = await runAuthSetup('dev', null, { credentials: false });
+
+  assert.equal(error.message, 'process.exit(0)');
+  assert.ok(!calls.some((entry) => Array.isArray(entry) && entry[0] === 'login-config'));
+  assert.ok(!calls.some((entry) => entry === 'cleanup' || entry === 'spawn'));
+  assert.ok(!calls.some((entry) => Array.isArray(entry) && entry[0] === 'launch'));
+});
+
+test('auth setup launches normal Chrome when CAPTCHA is required', async () => {
+  const { calls, error } = await runAuthSetup('dev', null, {
+    browserMode: 'headless',
+    loginConfig: { ok: true, json: async () => ({ captchaRequired: true }) },
+  });
+
+  assert.equal(error.message, 'stopped before browser launch');
+  assert.ok(calls.some((entry) => entry === 'spawn'));
+  assert.ok(!calls.some((entry) => Array.isArray(entry) && entry[0] === 'launch'));
+});
+
+test('auth setup keeps an explicit CDP browser when CAPTCHA is required', async () => {
+  const { calls, error } = await runAuthSetup('dev', null, {
+    browserMode: 'cdp',
+    loginConfig: { ok: true, json: async () => ({ captchaRequired: true }) },
+  });
+
+  assert.equal(error.message, 'stopped before browser launch');
+  assert.ok(calls.some((entry) => entry === 'connect'));
+  assert.ok(!calls.some((entry) => entry === 'spawn'));
+  assert.ok(!calls.some((entry) => Array.isArray(entry) && entry[0] === 'launch'));
+});
+
+test('auth setup honors an explicit Playwright headed override when CAPTCHA is disabled', async () => {
+  const { calls, error } = await runAuthSetup('dev', null, { browserMode: 'headed' });
+
+  assert.equal(error.message, 'stopped before browser launch');
+  const launchCall = calls.find((entry) => Array.isArray(entry) && entry[0] === 'launch');
+  assert.equal(launchCall[1].headless, false);
+  assert.ok(!calls.some((entry) => entry === 'spawn'));
+});
+
+test('auth setup fails explicitly for unavailable, unsuccessful, malformed, or incomplete login config', async () => {
+  const cases = [
+    {
+      response: new Error('connection refused'),
+      message: /could not fetch GET \/auth\/login-config/i,
+    },
+    { response: { ok: false, status: 503 }, message: /failed with HTTP 503/i },
+    {
+      response: {
+        ok: true,
+        json: async () => {
+          throw new SyntaxError('invalid JSON');
+        },
+      },
+      message: /returned malformed JSON/i,
+    },
+    { response: { ok: true, json: async () => ({}) }, message: /boolean captchaRequired/i },
+    {
+      response: { ok: true, json: async () => ({ captchaRequired: 'false' }) },
+      message: /boolean captchaRequired/i,
+    },
+  ];
+
+  for (const { response, message } of cases) {
+    const { calls, error } = await runAuthSetup('dev', null, { loginConfig: response });
+    assert.match(error.message, message);
+    assert.deepEqual(
+      calls.map((entry) => (Array.isArray(entry) ? entry[0] : entry)),
+      ['preflight', 'credentials', 'credentials', 'timeout', 'login-config']
+    );
+  }
+});
+
+test('auth setup rejects an invalid headless override', async () => {
+  const { calls, error } = await runAuthSetup('dev', null, {
+    headlessSetting: 'yes',
+  });
+
+  assert.match(error.message, /E2E_AUTH_HEADLESS must be true or false/i);
+  assert.ok(!calls.some((entry) => entry === 'cleanup' || entry === 'spawn'));
+  assert.ok(!calls.some((entry) => Array.isArray(entry) && entry[0] === 'launch'));
 });

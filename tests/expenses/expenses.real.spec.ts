@@ -209,12 +209,10 @@ async function preflight(page: Page): Promise<string> {
       `BLOCKED: supplied user needs ${permission} before any expense is created`
     ).toContain(permission);
   }
-  if (test.info().title.startsWith('counted')) {
-    expect(
-      actor.permissions,
-      'BLOCKED: counted detail/void reads require shifts:view_all'
-    ).toContain('shifts:view_all');
-  }
+  expect(
+    actor.permissions,
+    'BLOCKED: shift movement detail/void reads require shifts:view_all'
+  ).toContain('shifts:view_all');
   await page.goto('/expenses?lng=es', { waitUntil: 'domcontentloaded' });
   await expect(page.getByRole('heading', { name: 'Gastos operativos', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Agregar gasto', exact: true })).toBeVisible();
@@ -277,28 +275,26 @@ async function exerciseExpense(page: Page, counted: boolean, timeZone: string): 
     method,
     `BLOCKED: tenant needs an existing active ${counted ? 'counted' : 'non-counted'} method`
   ).toBeTruthy();
+  // ADR 0035/0038: every expense, counted or not, posts an OUT on the actor's OPEN shift.
+  expect(shiftBefore, 'BLOCKED: actor must already have an eligible open shift').not.toBeNull();
+  expect(
+    shiftBefore!.status,
+    'BLOCKED: eligible shift must already be OPEN; never open/close it here'
+  ).toBe('OPEN');
   if (counted) {
-    expect(shiftBefore, 'BLOCKED: actor must already have an eligible open shift').not.toBeNull();
-  }
-  if (counted && shiftBefore) {
     expect(
-      shiftBefore.status,
-      'BLOCKED: eligible shift must already be OPEN; never open/close it here'
-    ).toBe('OPEN');
-    expect(
-      shiftBefore.paymentReconciliations.some((item) => item.paymentMethodId === method!.id),
+      shiftBefore!.paymentReconciliations.some((item) => item.paymentMethodId === method!.id),
       'BLOCKED: selected counted method needs an existing reconciliation entry'
     ).toBe(true);
   }
-  const shiftPaymentsBefore = counted
-    ? await api<Shift>(page, `/shifts/${shiftBefore!.id}?includeSalesPayments=true`)
-    : null;
-  if (shiftPaymentsBefore) {
-    expect(
-      shiftPaymentsBefore.salesPayments,
-      'Shift ledger must expose actual sales-payment entries'
-    ).toBeDefined();
-  }
+  const shiftPaymentsBefore = await api<Shift>(
+    page,
+    `/shifts/${shiftBefore!.id}?includeSalesPayments=true`
+  );
+  expect(
+    shiftPaymentsBefore.salesPayments,
+    'Shift ledger must expose actual sales-payment entries'
+  ).toBeDefined();
   let owned: Expense | undefined;
   let postedMovementIds: number[] | undefined;
   const expensePosts: string[] = [];
@@ -373,7 +369,7 @@ async function exerciseExpense(page: Page, counted: boolean, timeZone: string): 
     ).toBe(config.tenantId);
     expect(owned.categoryId).toBe(category!.id);
     expect(owned.status).toBe('POSTED');
-    expect(owned.shiftId).toBe(counted ? shiftBefore!.id : null);
+    expect(owned.shiftId).toBe(shiftBefore!.id);
     expect(Date.parse(owned.createdAt)).toBeGreaterThanOrEqual(Date.parse(owned.paidAt));
     expect(created.request().postDataJSON()).toMatchObject({ paidAtMode: 'SERVER_NOW' });
     expect(created.request().postDataJSON()).not.toHaveProperty('paidAt');
@@ -410,7 +406,7 @@ async function exerciseExpense(page: Page, counted: boolean, timeZone: string): 
       await existingReports(page, salesRange),
       'Expense/OUT must not change existing sales or posted payment report values'
     ).toEqual(reportsBefore);
-    if (shiftPaymentsBefore) {
+    {
       const shift = await api<Shift>(page, `/shifts/${shiftBefore!.id}?includeSalesPayments=true`);
       expect(
         shift.salesPayments,
@@ -450,7 +446,7 @@ async function exerciseExpense(page: Page, counted: boolean, timeZone: string): 
     await expect(detail).toContainText(`${prefix}-beneficiary`);
     await expect(detail).toContainText(`${prefix}-notes`);
     await expect(detail).toContainText(businessDate);
-    await expect(detail).toContainText(counted ? `#${shiftBefore!.id}` : 'Sin turno asociado');
+    await expect(detail).toContainText(`#${shiftBefore!.id}`);
     await detail.getByRole('button', { name: 'Cerrar', exact: true }).click();
     await row.getByRole('button', { name: `Acciones: ${description}`, exact: true }).click();
     await page.getByRole('menuitem', { name: 'Ver detalle', exact: true }).click();
@@ -458,19 +454,8 @@ async function exerciseExpense(page: Page, counted: boolean, timeZone: string): 
     await outsideClick(page, detail);
     await expect(detail).toBeHidden();
 
-    if (!counted) {
-      const shift = await api<Shift | null>(page, '/shifts/active?includeExpectations=true');
-      expect(shift?.id ?? null, 'Non-counted expense must not create/change the actor shift').toBe(
-        shiftBefore?.id ?? null
-      );
-      if (shift && shiftBefore) {
-        expect(shift.cashMovements.filter((item) => item.expenseId === owned!.id)).toHaveLength(0);
-        expect(shift.cashMovements).toEqual(shiftBefore.cashMovements);
-        expect(shift.paymentReconciliations).toEqual(shiftBefore.paymentReconciliations);
-      }
-    }
-    if (counted && shiftBefore) {
-      const shift = await api<Shift>(page, `/shifts/${shiftBefore.id}?includeExpectations=true`);
+    {
+      const shift = await api<Shift>(page, `/shifts/${shiftBefore!.id}?includeExpectations=true`);
       expect(shift.userId).toBe(owned.createdByUserId);
       expect(Date.parse(owned.paidAt)).toBeGreaterThanOrEqual(Date.parse(shift.startTime));
       const linked = shift.cashMovements.filter((item) => item.expenseId === owned!.id);
@@ -478,7 +463,7 @@ async function exerciseExpense(page: Page, counted: boolean, timeZone: string): 
       expect(Date.parse(linked[0].timestamp)).toBe(Date.parse(owned.paidAt));
       postedMovementIds = shift.cashMovements.map((item) => item.id).sort((a, b) => a - b);
       expect(postedMovementIds).toEqual(
-        [...shiftBefore.cashMovements.map((item) => item.id), linked[0].id].sort((a, b) => a - b)
+        [...shiftBefore!.cashMovements.map((item) => item.id), linked[0].id].sort((a, b) => a - b)
       );
       expect(linked[0]).toMatchObject({
         type: 'OUT',
@@ -488,12 +473,14 @@ async function exerciseExpense(page: Page, counted: boolean, timeZone: string): 
         sourceReferenceId: owned.id,
       });
       expect(Number(linked[0].amount)).toBe(1.25);
-      const expected = (value: Shift) =>
-        Number(
-          value.paymentReconciliations.find((item) => item.paymentMethodId === method!.id)!
-            .expectedAmount
-        );
-      expect(expected(shift)).toBeCloseTo(expected(shiftBefore) - 1.25, 2);
+      if (counted) {
+        const expected = (value: Shift) =>
+          Number(
+            value.paymentReconciliations.find((item) => item.paymentMethodId === method!.id)!
+              .expectedAmount
+          );
+        expect(expected(shift)).toBeCloseTo(expected(shiftBefore!) - 1.25, 2);
+      }
     }
 
     await row.getByRole('button', { name: `Acciones: ${description}`, exact: true }).click();
@@ -570,7 +557,7 @@ async function exerciseExpense(page: Page, counted: boolean, timeZone: string): 
       await existingReports(page, salesRange),
       'Expense void must not reverse an existing sale/payment'
     ).toEqual(reportsBefore);
-    if (shiftPaymentsBefore) {
+    {
       const shift = await api<Shift>(page, `/shifts/${shiftBefore!.id}?includeSalesPayments=true`);
       expect(shift.salesPayments).toEqual(shiftPaymentsBefore.salesPayments);
     }
@@ -581,35 +568,36 @@ async function exerciseExpense(page: Page, counted: boolean, timeZone: string): 
     await page.keyboard.press('Escape');
     await select(page, 'expense-status-filter', 'Todos');
     await expect(row).toContainText(owned.expenseNumber);
-    if (counted && shiftBefore) {
-      const shift = await api<Shift>(page, `/shifts/${shiftBefore.id}?includeExpectations=true`);
+    {
+      const shift = await api<Shift>(page, `/shifts/${shiftBefore!.id}?includeExpectations=true`);
       expect(shift.status).toBe('OPEN');
+      const linked = shift.cashMovements.filter((item) => item.expenseId === owned!.id);
+      const voidIn = linked.filter((item) => item.type === 'IN');
+      expect(voidIn, 'Void must post exactly one linked EXPENSE_VOID IN').toHaveLength(1);
       expect(
         shift.cashMovements.map((item) => item.id).sort((a, b) => a - b),
-        'Void must retain the exact movement set, never insert a compensating IN'
-      ).toEqual(postedMovementIds);
-      const linked = shift.cashMovements.filter((item) => item.expenseId === owned!.id);
-      expect(linked).toHaveLength(1);
-      expect(linked[0]).toMatchObject({
-        type: 'OUT',
+        'Void must retain the OUT and add only its EXPENSE_VOID IN'
+      ).toEqual([...postedMovementIds!, voidIn[0].id].sort((a, b) => a - b));
+      expect(linked).toHaveLength(2);
+      expect(linked.find((item) => item.type === 'OUT')).toMatchObject({
         expenseStatus: 'VOIDED',
         expenseVoidReason: reason,
         sourceType: 'EXPENSE',
         sourceReferenceId: owned.id,
       });
-      const expected = (value: Shift) =>
-        Number(
-          value.paymentReconciliations.find((item) => item.paymentMethodId === method!.id)!
-            .expectedAmount
-        );
-      expect(expected(shift)).toBeCloseTo(expected(shiftBefore), 2);
-    }
-    if (!counted) {
-      const shift = await api<Shift | null>(page, '/shifts/active?includeExpectations=true');
-      expect(shift?.id ?? null).toBe(shiftBefore?.id ?? null);
-      if (shift && shiftBefore) {
-        expect(shift.cashMovements).toEqual(shiftBefore.cashMovements);
-        expect(shift.paymentReconciliations).toEqual(shiftBefore.paymentReconciliations);
+      expect(voidIn[0]).toMatchObject({
+        paymentMethodId: method!.id,
+        sourceType: 'EXPENSE_VOID',
+        sourceReferenceId: owned.id,
+      });
+      expect(Number(voidIn[0].amount)).toBe(1.25);
+      if (counted) {
+        const expected = (value: Shift) =>
+          Number(
+            value.paymentReconciliations.find((item) => item.paymentMethodId === method!.id)!
+              .expectedAmount
+          );
+        expect(expected(shift)).toBeCloseTo(expected(shiftBefore!), 2);
       }
     }
   } finally {
@@ -635,7 +623,7 @@ serialDescribe('@expenses @reports @real @manual expense lifecycle', () => {
     await exerciseExpense(page, false, await preflight(page));
   });
 
-  test('counted creation retains one OUT and void restores expectations on the same open shift', async ({
+  test('counted creation posts one OUT and void adds one EXPENSE_VOID IN on the same open shift', async ({
     page,
   }) => {
     await exerciseExpense(page, true, await preflight(page));

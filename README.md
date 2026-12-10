@@ -968,8 +968,15 @@ The generated `playwright/.auth/dev/user-*.json` files are then reused by authen
 tests. Refresh them when the sessions expire or the credentials change. Do not disable captcha in
 the deployed dev backend just to make this setup pass.
 
-The auth setup is headed by default. Set `$env:E2E_AUTH_HEADLESS = 'true'` only for an environment
-where captcha is disabled or where a pre-solved test token is available.
+Before launching a browser, the auth setup requests the target API's public
+`GET /auth/login-config` endpoint. When `captchaRequired` is `false`, Playwright runs headlessly by
+default and the script does not launch normal Google Chrome. When it is `true`, the script opens an
+isolated normal Chrome profile so a human can complete Turnstile. If the config request fails or
+does not return a boolean `captchaRequired`, setup stops with an error.
+
+An explicit `E2E_AUTH_CDP_URL` takes precedence over automatic browser selection and attaches to
+that existing browser. `E2E_AUTH_HEADLESS=true|false` overrides only Playwright's headless setting
+when no CAPTCHA is required; it does not disable normal Chrome when CAPTCHA is required.
 
 ### Capture Auth From Normal Chrome
 

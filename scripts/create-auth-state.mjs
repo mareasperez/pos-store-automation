@@ -5,7 +5,13 @@ import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { closeOwnedAuthBrowser, submitLoginWhenReady } from './auth-login.mjs';
-import { pinActiveTenant, readStoredTenants } from './auth-tenant-pin.mjs';
+import {
+  APP_STORE_KEY,
+  LAST_TENANT_KEY_PREFIX,
+  findTenantMismatch,
+  readStoredTenants,
+  selectConfiguredTenant,
+} from './auth-tenant-pin.mjs';
 import { resolveE2EConfig, resolveEnvironment } from '../utils/environment.mjs';
 import { clearEnvironmentAuthState, getEnvironmentPaths } from '../utils/environment-paths.mjs';
 import { assertLocalProxyTarget } from '../utils/proxy-target.mjs';
@@ -41,6 +47,48 @@ function optional(names) {
     if (value) return value;
   }
   return '';
+}
+
+async function readLoginConfig() {
+  const loginConfigUrl = `${target.apiRoot.replace(/\/+$/, '')}/auth/login-config`;
+  let response;
+  try {
+    response = await fetch(loginConfigUrl, {
+      method: 'GET',
+      credentials: 'omit',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (error) {
+    const detail = error instanceof Error ? `: ${error.message}` : '';
+    throw new Error(`[auth-setup] Could not fetch GET /auth/login-config${detail}`);
+  }
+
+  if (!response?.ok) {
+    throw new Error(
+      `[auth-setup] GET /auth/login-config failed with HTTP ${response?.status ?? 'unknown'}.`
+    );
+  }
+
+  let loginConfig;
+  try {
+    loginConfig = await response.json();
+  } catch {
+    throw new Error('[auth-setup] GET /auth/login-config returned malformed JSON.');
+  }
+
+  if (
+    !loginConfig ||
+    typeof loginConfig !== 'object' ||
+    Array.isArray(loginConfig) ||
+    typeof loginConfig.captchaRequired !== 'boolean'
+  ) {
+    throw new Error(
+      '[auth-setup] GET /auth/login-config must return a boolean captchaRequired value.'
+    );
+  }
+
+  return loginConfig.captchaRequired;
 }
 
 async function launchNormalChrome() {
@@ -108,19 +156,30 @@ function resolveTestUsers() {
   return users;
 }
 
-const testUsers = resolveTestUsers();
 const tenantId = target.tenantId;
-const authHeadless = optional(['E2E_AUTH_HEADLESS']).toLowerCase() === 'true';
 let cdpUrl = optional(['E2E_AUTH_CDP_URL']);
 let closeConnectedBrowser = false;
 if (environment === 'prod') {
   assertProductionTenant({ ...resolvedEnvironment, TEST_TENANT_ID: tenantId });
 }
-if (
-  !cdpUrl &&
-  ['dev', 'prod', 'local'].includes(environment) &&
-  optional(['E2E_AUTH_NORMAL_CHROME']).toLowerCase() !== 'false'
-) {
+const testUsers = resolveTestUsers();
+if (!testUsers.length) {
+  if (cdpUrl) {
+    throw new Error(
+      '[auth-setup] No test users configured. Set at least TEST_USERNAME/TEST_PASSWORD.'
+    );
+  }
+  console.log('[auth-setup] Skipped: missing TEST_USERNAME/TEST_PASSWORD credentials.');
+  process.exit(0);
+}
+
+const captchaRequired = await readLoginConfig();
+const headlessOverride = optional(['E2E_AUTH_HEADLESS']).toLowerCase();
+if (headlessOverride && !['true', 'false'].includes(headlessOverride)) {
+  throw new Error('[auth-setup] E2E_AUTH_HEADLESS must be true or false when set.');
+}
+const authHeadless = headlessOverride ? headlessOverride === 'true' : !captchaRequired;
+if (!cdpUrl && captchaRequired && ['dev', 'prod', 'local'].includes(environment)) {
   cdpUrl = await launchNormalChrome();
   closeConnectedBrowser = true;
   console.log(
@@ -128,17 +187,6 @@ if (
   );
 }
 const manualAuth = Boolean(cdpUrl);
-
-if (!manualAuth && !testUsers.length) {
-  console.log('[auth-setup] Skipped: missing TEST_USERNAME/TEST_PASSWORD credentials.');
-  process.exit(0);
-}
-
-if (!testUsers.length) {
-  throw new Error(
-    '[auth-setup] No test users configured. Set at least TEST_USERNAME/TEST_PASSWORD.'
-  );
-}
 
 fs.mkdirSync(authDir, { recursive: true });
 clearEnvironmentAuthState(environment, e2eRoot);
@@ -203,30 +251,30 @@ async function captureSession(user, index) {
 
   const target = authStateFileForIndex(index);
 
-  // Explicitly pin the active tenant so tests are deterministic even when the user has multiple tenants.
+  // Select the configured tenant through the UI, as a user would, so the app itself persists the
+  // active and last-used tenant that the API fixtures (x-tenant-id) also target.
   if (tenantId) {
-    let pinnedState;
-    try {
-      pinnedState = pinActiveTenant(await context.storageState(), appOrigin, tenantId);
-    } catch (error) {
-      console.error(
-        `${label}: FATAL: ${error.message} Verify the user has been granted access to this tenant.`
-      );
-      process.exit(1);
+    const failSetup = (reason) => {
+      throw new Error(`${label}: FATAL: ${reason} Verify the user has access to this tenant.`);
+    };
+
+    const tenantIds = await waitForStoredTenantIds();
+    if (!tenantIds.includes(tenantId)) {
+      failSetup(findTenantMismatch(await context.storageState(), appOrigin, tenantId));
+    }
+    if (tenantIds.length > 1) {
+      await selectConfiguredTenant(page, tenantIds, tenantId);
     }
 
-    const verifiedState = await verifyPinnedTenant(pinnedState);
-    const { activeTenantId } = readStoredTenants(verifiedState, appOrigin);
-    if (activeTenantId !== tenantId) {
-      console.error(
-        `${label}: FATAL: the app switched the active tenant to "${activeTenantId}" ` +
-          `instead of TEST_TENANT_ID "${tenantId}".`
-      );
-      process.exit(1);
-    }
+    const verifiedState = await reloadInFreshContext(await context.storageState(), tenantId);
+    const mismatch = findTenantMismatch(verifiedState, appOrigin, tenantId);
+    if (mismatch) failSetup(`after reload, ${mismatch}`);
 
     fs.writeFileSync(target, JSON.stringify(verifiedState, null, 2));
-    console.log(`${label}: pinned activeTenantId → ${tenantId}`);
+    console.log(
+      `${label}: active tenant → ${tenantId}` +
+        (tenantIds.length > 1 ? ' (selected in the UI)' : ' (only tenant)')
+    );
   } else {
     console.warn(
       `${label}: TEST_TENANT_ID not set — active tenant will be whatever the app auto-selects.`
@@ -237,17 +285,46 @@ async function captureSession(user, index) {
   console.log(`${label}: saved storage state to ${target}`);
 }
 
-/** Loads the pinned state in a fresh context, as tests will, and returns what the app persisted. */
-async function verifyPinnedTenant(pinnedState) {
+/** Waits until the logged-in app has loaded the user's tenant memberships into its store. */
+async function waitForStoredTenantIds() {
+  await page.waitForFunction(
+    (key) => (JSON.parse(localStorage.getItem(key) ?? '{}')?.state?.tenants ?? []).length > 0,
+    APP_STORE_KEY,
+    { timeout: 30_000 }
+  );
+  return readStoredTenants(await context.storageState(), appOrigin).tenantIds;
+}
+
+/** Loads the state in a fresh context, as tests will, and returns what the app persisted. */
+async function reloadInFreshContext(storageState, expectedTenantId) {
   const verificationContext = await browser.newContext({
-    storageState: pinnedState,
+    storageState,
     locale: 'es',
     timezoneId: 'America/Managua',
   });
   try {
     const verificationPage = await verificationContext.newPage();
     await verificationPage.goto(baseUrl, { waitUntil: 'load', timeout: 60_000 });
-    await verificationPage.waitForTimeout(2_000);
+    await verificationPage.waitForFunction(
+      ({ appStoreKey, expectedTenantId, lastTenantPrefix }) => {
+        const state = JSON.parse(localStorage.getItem(appStoreKey) ?? '{}')?.state ?? {};
+        const lastTenantKeys = Object.keys(localStorage).filter((key) =>
+          key.startsWith(lastTenantPrefix)
+        );
+        return (
+          (state.tenants ?? []).length > 0 &&
+          state.activeTenantId === expectedTenantId &&
+          lastTenantKeys.length > 0 &&
+          lastTenantKeys.every((key) => localStorage.getItem(key) === expectedTenantId)
+        );
+      },
+      {
+        appStoreKey: APP_STORE_KEY,
+        expectedTenantId,
+        lastTenantPrefix: LAST_TENANT_KEY_PREFIX,
+      },
+      { timeout: 30_000 }
+    );
     return await verificationContext.storageState();
   } finally {
     await verificationContext.close();
