@@ -101,6 +101,7 @@ parallelDescribe('@regression @customers @customer-collections @printing', () =>
     test.skip(!collection, 'No customer collection in the test tenant.');
 
     await page.goto('/customer-collections?lng=es', { waitUntil: 'domcontentloaded' });
+    await page.getByTestId(`customer-collection-actions-${collection!.id}`).click();
     await page.getByTestId(`customer-collection-view-${collection!.id}`).click();
     await page.getByTestId('collection-details-print').click();
 
@@ -108,6 +109,22 @@ parallelDescribe('@regression @customers @customer-collections @printing', () =>
     await expect(receipt).toContainText('Comprobante de pago');
     await expect(receipt).toContainText(collection!.receiptNumber);
 
+    await finishPrintJob(page);
+  });
+
+  test('@regression @customers @printing prints the collection receipt from row actions', async ({
+    page,
+  }) => {
+    requireCredentialsOrSkip('collection receipt row action');
+    await stubWindowPrint(page);
+    const collection = (await listCustomerCollections(page)).find((row) => row.receiptNumber);
+    test.skip(!collection, 'No customer collection in the test tenant.');
+    await page.goto('/customer-collections?lng=es', { waitUntil: 'domcontentloaded' });
+    await page.getByTestId(`customer-collection-actions-${collection!.id}`).click();
+    await page.getByRole('menuitem', { name: /^imprimir$/i }).click();
+    const receipt = await expectPrintJob(page, 'collection-receipt');
+    await expect(receipt).toContainText(collection!.receiptNumber);
+    await expect(page.getByTestId('collection-details-print')).toHaveCount(0);
     await finishPrintJob(page);
   });
 });

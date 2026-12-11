@@ -73,8 +73,11 @@ export async function openNewCollectionForCustomer(
 
   await page.getByRole('button', { name: /nueva cobranza/i }).click();
 
-  await page.getByTestId('collection-customer-select').click();
-  await page.getByRole('option', { name: new RegExp(customerName, 'i') }).click();
+  await page.getByTestId('collection-customer-select').fill(customerName);
+  await page
+    .getByRole('option', { name: new RegExp(customerName, 'i') })
+    .first()
+    .click();
 }
 
 /** Registers a payment against the customer's oldest debt (FIFO, the default allocation mode). */
