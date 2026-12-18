@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Exercise personal Home, Shift Summary and Cash Flow across four widths using a disposable PostgreSQL fixture.
+
 - Check the single Home snapshot and exact ranking dates. Add an opt-in local browser test for layout changes and supplier payment filters.
 
 - Make the local baseline reproducible after a database reset. `ensureUsdExchangeRate` creates

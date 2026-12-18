@@ -246,10 +246,12 @@ test('Home keeps its top three and Sales loads no ranking until navigation', asy
     requests.push(url);
     const endpoint = url.pathname.split('/').pop();
     switch (endpoint) {
-      case 'home-summary':
+      case 'home-personal':
         return route.fulfill({
           json: {
             businessDate: '2026-12-16',
+            salesScope: 'MY_SALES',
+            availableSalesScopes: ['MY_SALES', 'ALL_CASHIERS'],
             cutoff: '2026-12-16T18:00:00Z',
             timeZone: 'America/Managua',
             currency: 'NIO',
@@ -306,7 +308,7 @@ test('Home keeps its top three and Sales loads no ranking until navigation', asy
     'href',
     '/reports/best-selling-products?from=2026-12-10&to=2026-12-16'
   );
-  expect(requests.map((url) => url.pathname)).toEqual(['/api/reports/home-summary']);
+  expect(requests.map((url) => url.pathname)).toEqual(['/api/reports/home-personal']);
   expect(rankingScripts).toEqual([]);
   requests.length = 0;
   await page.goto('/reports/sales?from=2026-10-01&to=2026-10-03&lng=es');

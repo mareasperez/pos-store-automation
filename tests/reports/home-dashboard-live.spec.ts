@@ -1,81 +1,142 @@
+import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { config } from '../../utils/config';
 import { assertLocalProxyTarget } from '../../utils/proxy-target.mjs';
 
-// Opt in with a disposable local tenant, all six grants and an open drawer.
-test('Home keeps one cutoff across layouts and supplier payment drill-down', async ({ page }) => {
+test.use({
+  storageState: { cookies: [], origins: [] },
+  trace: 'off',
+  video: 'off',
+  screenshot: 'off',
+});
+test('Personal Home and counted Cash Flow reconcile with the disposable drawer', async ({
+  page,
+}, testInfo) => {
   test.skip(
-    config.environment !== 'local' || process.env.ADR56_LOCAL !== '1',
-    'Local ADR 0056 fixture only'
+    config.environment !== 'local' || !process.env.ADR57_PASSWORD,
+    'Requires the disposable ADR 0057 browser fixture'
   );
+  test.setTimeout(180000);
   await assertLocalProxyTarget(config);
   const requests: string[] = [];
-  page.on('request', (request) => {
-    const { pathname } = new URL(request.url());
-    if (pathname.startsWith('/api/reports/')) requests.push(pathname);
+  page.on('request', (r) => {
+    const path = new URL(r.url()).pathname;
+    if (path.startsWith('/api/reports/')) requests.push(path);
   });
-  const snapshot = page.waitForResponse((r) => r.url().endsWith('/api/reports/home-summary'));
-  await page.goto('/?lng=es');
-  const response = await snapshot;
-  expect(response.ok()).toBe(true);
+  await page.goto('/login?lng=es');
+  await page.locator('input[name="username"]').fill('flow-review');
+  await page.locator('input[name="password"]').fill(process.env.ADR57_PASSWORD!);
+  const ready = page.waitForResponse((r) => r.url().includes('/api/reports/home-personal?'), {
+    timeout: 45000,
+  });
+  await page.locator('button[type="submit"]').click();
+  const response = await ready;
+  expect(response.status()).toBe(200);
   const home = await response.json();
+  expect(home.salesScope).toBe('MY_SALES');
+  const pair = home.cash.pairs[0];
+  expect(pair).toMatchObject({ opening: 100, inflows: 1000, outflows: 230, available: 870 });
   const actions = page.locator('[data-quick-action]');
-  const supplier = page.locator('main a[href*="category=SUPPLIERS"]');
-  await expect(supplier).toBeVisible();
   await expect(actions).toHaveCount(6);
-  const scope = new URL(await supplier.evaluate((a) => (a as HTMLAnchorElement).href)).searchParams;
-  expect(scope.get('cutoff')).toBe(home.cutoff);
-  expect(scope.get('day')).toBe(home.businessDate);
-  const balance = home.cash.pairs.find(
-    (pair: { currency: string; paymentMethodId: number }) =>
-      pair.currency === scope.get('currency') &&
-      String(pair.paymentMethodId) === scope.get('paymentMethodId')
-  );
-  expect(balance).toBeDefined();
-  for (const [width, height, rows] of [
-    [1672, 941, 1],
-    [900, 1100, 2],
-    [390, 1760, 3],
-  ]) {
-    await page.setViewportSize({ width, height });
-    await expect
-      .poll(() =>
-        actions.evaluateAll(
-          (links) => new Set(links.map((link) => link.getBoundingClientRect().top)).size
+  const capture = async (name: string) => {
+    for (const [width, height, rows] of [
+      [1672, 941, 1],
+      [900, 1100, 2],
+      [390, 1000, 3],
+      [320, 920, 3],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      if (name === 'home')
+        await expect
+          .poll(() =>
+            actions.evaluateAll(
+              (links) => new Set(links.map((a) => a.getBoundingClientRect().top)).size
+            )
+          )
+          .toBe(rows);
+      await expect
+        .poll(() =>
+          page
+            .locator('main')
+            .first()
+            .evaluate((n) => n.scrollWidth <= n.clientWidth + 1)
         )
-      )
-      .toBe(rows);
-    expect(
-      await page
-        .locator('main,main section,[data-quick-action]')
-        .evaluateAll((nodes) => nodes.every((n) => n.scrollWidth <= n.clientWidth + 1))
-    ).toBe(true);
-  }
-  expect(requests).toEqual(['/api/reports/home-summary']);
-  const daily = async (action: () => Promise<unknown>) => {
-    const [result] = await Promise.all([
-      page.waitForResponse((r) => new URL(r.url()).pathname === '/api/reports/daily-cash'),
-      action(),
-    ]);
-    expect(result.ok()).toBe(true);
-    const detail = await result.json();
-    expect(detail.balance).toEqual(balance);
-    expect(detail.filter).toMatchObject({
-      day: home.businessDate,
-      cutoff: home.cutoff,
-      currency: balance.currency,
-      paymentMethodId: balance.paymentMethodId,
-    });
-    return detail;
+        .toBeTruthy();
+      await page.screenshot({
+        path: testInfo.outputPath(name + '-' + width + '.png'),
+        fullPage: true,
+      });
+    }
+    await page.setViewportSize({ width: 1440, height: 960 });
   };
-  const payments = await daily(() => supplier.click());
-  expect(payments.filter).toMatchObject({ direction: 'OUT', category: 'SUPPLIERS' });
-  expect(payments.filteredOutflows).toBe(balance.suppliers);
-  const out = await daily(() => page.locator('article select').nth(1).selectOption(''));
-  expect(out.filter).toMatchObject({ direction: 'OUT', category: null });
-  expect(out.filteredOutflows).toBe(balance.outflows);
-  const all = await daily(() => page.getByRole('button', { name: 'Quitar filtros' }).click());
-  expect(all.filter).toMatchObject({ direction: null, category: null });
-  expect(all.filteredInflows).toBe(balance.inflows);
-  expect(all.filteredOutflows).toBe(balance.outflows);
+  await capture('home');
+  expect(requests.filter((r) => r.endsWith('home-personal'))).toHaveLength(1);
+  const supplier = page.locator('main a[href*="category=SUPPLIERS"]');
+  await expect(supplier).toHaveAttribute('href', /shift-summary\?shiftId=/);
+  const operations = page.waitForResponse(
+    (r) => r.url().includes('/operations?') && r.url().includes('category=SUPPLIERS')
+  );
+  await supplier.click();
+  expect((await (await operations).json()).totalElements).toBe(23);
+  const legacy = new URLSearchParams({
+    day: home.businessDate,
+    cutoff: home.cutoff,
+    paymentMethodId: String(pair.paymentMethodId),
+    currency: pair.currency,
+    direction: 'OUT',
+    category: 'SUPPLIERS',
+  });
+  const flow = () =>
+    page.waitForResponse((r) => new URL(r.url()).pathname === '/api/reports/cash-flow');
+  const initial = flow();
+  await page.goto('/reports/daily-cash?' + legacy);
+  const report = await (await initial).json();
+  expect(report).toMatchObject({
+    startDate: home.businessDate,
+    endDate: home.businessDate,
+    cutoff: home.cutoff,
+    outflows: 230,
+    inflows: 0,
+    net: -230,
+  });
+  const main = page.locator('[data-cash-flow]');
+  await expect(main).toBeVisible();
+  await capture('flow');
+  const next = flow();
+  await main.getByRole('button', { name: 'Siguiente' }).click();
+  expect((await (await next).json()).operations.content).toHaveLength(3);
+  const [file] = await Promise.all([
+    page.waitForEvent('download'),
+    main.getByRole('button', { name: 'Exportar CSV' }).click(),
+  ]);
+  const rows = (await readFile(await file.path(), 'utf8')).trim().split(/\r?\n/).slice(1);
+  expect(rows).toHaveLength(23);
+  expect(
+    rows.reduce((sum, row) => sum + Number(row.split(',').pop()?.replaceAll('"', '')), 0)
+  ).toBe(230);
+  const bookmark = page.url();
+  await main.locator('tbody a').first().click();
+  await expect(page).toHaveURL(/shift-summary/);
+  await page.goBack();
+  await expect(page).toHaveURL(bookmark);
+  await expect(main.locator('tbody tr')).toHaveCount(3);
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto('/reports/cash-flow?lng=en');
+  await expect(main.getByRole('heading', { name: 'Cash Flow', exact: true })).toBeVisible();
+  await expect(main).toContainText('770.00');
+  await expect(page.locator('html')).toHaveAttribute('data-theme-mode', 'dark');
+  await capture('dark-flow');
+  await main.getByRole('button', { name: /Supplier payments/ }).click();
+  await expect(page).toHaveURL(/category=SUPPLIERS/);
+  await main.getByRole('combobox', { name: 'All categories' }).selectOption('');
+  await expect(main).toContainText('770.00');
+  await page.goto('/reports/daily-cash?day=bad');
+  await expect(page.getByRole('alert')).toContainText(/saved report|reporte/);
+  await page.goto('/?lng=en');
+  const selector = page.getByRole('combobox', { name: 'Sales scope' });
+  await selector.selectOption('ALL_CASHIERS');
+  await expect(selector).toHaveValue('ALL_CASHIERS');
+  await page.reload();
+  await expect(selector).toHaveValue('ALL_CASHIERS');
+  await expect(page.locator('main a[href*="shiftId="]').first()).toContainText('870.00');
 });
