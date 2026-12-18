@@ -1001,7 +1001,7 @@ test('candidate token cross-product and adapters resolve across families and mod
         useUIStore.setState({ themeFamily: id, themeMode: mode });
         await new Promise((resolve) => setTimeout(resolve, 50));
         if (document.documentElement.dataset.theme !== `${id}-${mode}`) {
-          results.push(`${id}-${mode}: theme not applied`);
+          actualFailures.push(`${id}-${mode}: theme not applied`);
           continue;
         }
         const pairs: [string, string, number][] = [

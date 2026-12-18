@@ -129,7 +129,26 @@ for (const id of [183, 180]) {
       }
       await expect(page.getByRole('button', { name: 'Turno #' + id })).toBeVisible();
       await expect(page.getByText('Venta #1208')).toBeVisible();
-      await reviewWidths(page, info, async () => {
+      await reviewWidths(page, info, async (width) => {
+        const trigger = page.getByRole('button', { name: 'Turno #' + id, exact: true });
+        await trigger.press('Enter');
+        const picker = page.getByRole('dialog', { name: 'Elegir turno' });
+        await expect(picker).toBeVisible();
+        await expect(picker.locator('[aria-current=true]')).toContainText('Turno #' + id);
+        await expect(
+          picker.getByRole('button', { name: /Turno #182 Ana L.*Apertura.*Cierre/ })
+        ).toBeVisible();
+        await expect(page.getByText('Venta #1208')).toBeVisible();
+        await expect(picker).toBeInViewport({ ratio: 0.99 });
+        expect(await picker.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+        const theme = await page.locator('html').getAttribute('data-theme-mode');
+        await page.screenshot({
+          path: info.outputPath('picker-' + theme + '-' + width + '.png'),
+          animations: 'disabled',
+        });
+        await page.keyboard.press('Escape');
+        await expect(trigger).toBeFocused();
+        await expect(picker).toBeHidden();
         const main = page.getByRole('main');
         await expect(main).toContainText(id === 183 ? 'C$750.00' : '-C$200.00');
         await expect(main).toContainText(id === 183 ? 'C$92.86' : 'C$41.43');

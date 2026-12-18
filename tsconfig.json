@@ -10,6 +10,7 @@
     "resolveJsonModule": true,
     "baseUrl": ".",
     "paths": {
+      "@/*": ["../frontend/src/*"],
       "@config": ["utils/config"],
       "@fixtures": ["support/fixtures"]
     }

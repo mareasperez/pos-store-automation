@@ -54,7 +54,11 @@ function samplePaint() {
   return snapshot;
 }
 
-type Snapshot = ReturnType<typeof samplePaint>;
+declare global {
+  interface Window {
+    __themeBeforeApp?: ReturnType<typeof samplePaint>;
+  }
+}
 
 test.beforeAll(async () => {
   test.setTimeout(120_000);
@@ -223,9 +227,10 @@ for (const scenario of [
       ]) {
         await visit.navigate();
         await expect(page.locator('#username')).toBeVisible();
-        const before = await page.evaluate(
-          () => (window as Window & { __themeBeforeApp: Snapshot }).__themeBeforeApp
-        );
+        const before = await page.evaluate(() => {
+          if (!window.__themeBeforeApp) throw new Error('Missing pre-startup theme snapshot.');
+          return window.__themeBeforeApp;
+        });
         expect(before.paint).toEqual(scenario.paint);
         expect(before).toMatchObject({
           theme: 'custom-dark',
@@ -319,7 +324,7 @@ async function authTextContrast(text: Locator) {
       layers.push(background);
       if (background.alpha === 1) break;
     }
-    if (layers.at(-1)?.alpha !== 1) throw new Error('No opaque auth backdrop found.');
+    if (layers[layers.length - 1]?.alpha !== 1) throw new Error('No opaque auth backdrop found.');
 
     function composite({ rgb, alpha }: ReturnType<typeof rgba>, backdrop: number[]) {
       return rgb.map((channel, i) => channel * alpha + backdrop[i] * (1 - alpha));
