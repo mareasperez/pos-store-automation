@@ -246,6 +246,28 @@ test('Home keeps its top three and Sales loads no ranking until navigation', asy
     requests.push(url);
     const endpoint = url.pathname.split('/').pop();
     switch (endpoint) {
+      case 'home-summary':
+        return route.fulfill({
+          json: {
+            businessDate: '2026-12-16',
+            cutoff: '2026-12-16T18:00:00Z',
+            timeZone: 'America/Managua',
+            currency: 'NIO',
+            sales: {
+              tickets: 2,
+              total: 200,
+              average: 100,
+              priorComparable: 0,
+              week: Array.from({ length: 7 }, (_, index) => ({
+                date: '2026-12-' + (10 + index),
+                amount: index === 6 ? 200 : 0,
+                tickets: index === 6 ? 2 : 0,
+              })),
+            },
+            receivables: { outstanding: 0, current: 0, overdue: 0, undated: 0 },
+            products: { status: 'OK', items: [] },
+          },
+        });
       case 'sales-summary':
         return route.fulfill({ json: { tickets: 2, totalAmount: 200, averageTicket: 100 } });
       case 'credit-portfolio':
@@ -282,19 +304,9 @@ test('Home keeps its top three and Sales loads no ranking until navigation', asy
   await expect(homeLink).toBeVisible({ timeout: 30000 });
   await expect(homeLink).toHaveAttribute(
     'href',
-    /^\/reports\/best-selling-products\?from=\d{4}-\d{2}-\d{2}&to=\d{4}-\d{2}-\d{2}$/
+    '/reports/best-selling-products?from=2026-12-10&to=2026-12-16'
   );
-  await expect.poll(() => requests.length).toBeGreaterThanOrEqual(5);
-  expect(requests.map((url) => url.pathname.split('/').pop()).sort()).toEqual([
-    'credit-portfolio',
-    'sales-summary',
-    'sales-summary',
-    'sales-timeseries',
-    'top-products',
-  ]);
-  expect(
-    requests.find((url) => url.pathname.endsWith('/top-products'))?.searchParams.get('limit')
-  ).toBe('3');
+  expect(requests.map((url) => url.pathname)).toEqual(['/api/reports/home-summary']);
   expect(rankingScripts).toEqual([]);
   requests.length = 0;
   await page.goto('/reports/sales?from=2026-10-01&to=2026-10-03&lng=es');

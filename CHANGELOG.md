@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Check the single Home snapshot and exact ranking dates. Add an opt-in local browser test for layout changes and supplier payment filters.
+
 - Make the local baseline reproducible after a database reset. `ensureUsdExchangeRate` creates
   the tenant USD rate when it is missing and validates it when present. Purchase pagination creates
   21 owned receipts, which also gives the supplier filter a supplier. Payment integrity creates an
