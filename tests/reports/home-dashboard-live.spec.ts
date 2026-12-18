@@ -1,7 +1,51 @@
 import { readFile } from 'node:fs/promises';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { config } from '../../utils/config';
 import { assertLocalProxyTarget } from '../../utils/proxy-target.mjs';
+
+const reports = '/api/reports/';
+function watchHome(page: Page) {
+  const paths: string[] = [];
+  let tenant = '';
+  async function sourceReport(name: string) {
+    expect(tenant).toBeTruthy();
+    // Use the same browser cookie policy as the Home reads, including Secure cookies on loopback.
+    const result = await page.evaluate(
+      async ({ url, tenantId }) => {
+        const response = await fetch(url, {
+          credentials: 'same-origin',
+          redirect: 'error',
+          headers: { 'X-Tenant-ID': tenantId },
+        });
+        return { status: response.status, data: response.ok ? await response.json() : null };
+      },
+      { url: reports + name, tenantId: tenant }
+    );
+    expect(result.status, name).toBe(200);
+    return result.data;
+  }
+  page.on('request', (r) => {
+    const path = new URL(r.url()).pathname;
+    if (path === reports + 'home-cash') {
+      tenant = r.headers()['x-tenant-id'];
+    }
+    if (path.startsWith(reports)) paths.push(path.slice(reports.length));
+  });
+  const waitFor = (name: string) =>
+    page
+      .waitForResponse((r) => new URL(r.url()).pathname === reports + name, { timeout: 60000 })
+      .then(async (response) => {
+        expect(response.status(), name).toBe(200);
+        return response.json();
+      });
+  const ready = Promise.all([
+    waitFor('home-cash'),
+    waitFor('home-sales'),
+    waitFor('home-accounts'),
+  ]);
+  return { paths, ready, waitFor, sourceReport };
+}
+const cold = ['home-accounts', 'home-cash', 'home-sales'];
 
 test.use({
   storageState: { cookies: [], origins: [] },
@@ -9,6 +53,7 @@ test.use({
   video: 'off',
   screenshot: 'off',
 });
+
 test('Personal Home and counted Cash Flow reconcile with the disposable drawer', async ({
   page,
 }, testInfo) => {
@@ -18,22 +63,15 @@ test('Personal Home and counted Cash Flow reconcile with the disposable drawer',
   );
   test.setTimeout(180000);
   await assertLocalProxyTarget(config);
-  const requests: string[] = [];
-  page.on('request', (r) => {
-    const path = new URL(r.url()).pathname;
-    if (path.startsWith('/api/reports/')) requests.push(path);
-  });
   await page.goto('/login?lng=es');
   await page.locator('input[name="username"]').fill('flow-review');
   await page.locator('input[name="password"]').fill(process.env.ADR57_PASSWORD!);
-  const ready = page.waitForResponse((r) => r.url().includes('/api/reports/home-personal?'), {
-    timeout: 45000,
-  });
+  const { paths, ready } = watchHome(page);
   await page.locator('button[type="submit"]').click();
-  const response = await ready;
-  expect(response.status()).toBe(200);
-  const home = await response.json();
-  expect(home.salesScope).toBe('MY_SALES');
+  const [home, sales, accounts] = await ready;
+  expect(sales.salesScope).toBe('MY_SALES');
+  expect(accounts.receivables.outstanding).toBe(0);
+  expect(accounts.payables.outstanding).toBe(0);
   const pair = home.cash.pairs[0];
   expect(pair).toMatchObject({ opening: 100, inflows: 1000, outflows: 230, available: 870 });
   const actions = page.locator('[data-quick-action]');
@@ -70,7 +108,7 @@ test('Personal Home and counted Cash Flow reconcile with the disposable drawer',
     await page.setViewportSize({ width: 1440, height: 960 });
   };
   await capture('home');
-  expect(requests.filter((r) => r.endsWith('home-personal'))).toHaveLength(1);
+  expect([...paths].sort()).toEqual(cold);
   const supplier = page.locator('main a[href*="category=SUPPLIERS"]');
   await expect(supplier).toHaveAttribute('href', /shift-summary\?shiftId=/);
   const operations = page.waitForResponse(
@@ -129,6 +167,8 @@ test('Personal Home and counted Cash Flow reconcile with the disposable drawer',
   await main.getByRole('button', { name: /Supplier payments/ }).click();
   await expect(page).toHaveURL(/category=SUPPLIERS/);
   await main.getByRole('combobox', { name: 'All categories' }).selectOption('');
+  await expect(page).toHaveURL(/direction=OUT/);
+  await main.getByRole('combobox', { name: 'All movements' }).selectOption('');
   await expect(main).toContainText('770.00');
   await page.goto('/reports/daily-cash?day=bad');
   await expect(page.getByRole('alert')).toContainText(/saved report|reporte/);
@@ -151,20 +191,20 @@ for (const identity of ['seller', 'collector'] as const) {
     await page.goto('/login?lng=es');
     await page.locator('input[name="username"]').fill('flow-' + identity);
     await page.locator('input[name="password"]').fill(process.env.ADR57_PASSWORD!);
-    const ready = page.waitForResponse((r) => r.url().includes('/api/reports/home-personal?'));
+    const { paths, ready, waitFor, sourceReport } = watchHome(page);
     await page.locator('button[type="submit"]').click();
-    const home = await (await ready).json();
+    const [drawer, home, accounts] = await ready;
+    expect([...paths].sort()).toEqual(cold);
+    expect(accounts.receivables).toBeDefined();
     const seller = identity === 'seller';
-    expect(home.cash.pairs[0]).toMatchObject(
+    expect(drawer.cash.pairs[0]).toMatchObject(
       seller
         ? { opening: 500, available: 2500, net: 2000, collections: 0 }
         : { opening: 800, available: 1000, net: 200, collections: 200 }
     );
     expect(home.sales.total).toBe(0);
     expect(home.sales.week[5].amount).toBe(seller ? 500 : 0);
-    const all = page.waitForResponse((r) =>
-      r.url().includes('home-personal?salesScope=ALL_CASHIERS')
-    );
+    const all = page.waitForResponse((r) => r.url().includes('home-sales?salesScope=ALL_CASHIERS'));
     await page
       .locator('main select')
       .filter({ has: page.locator('option[value=ALL_CASHIERS]') })
@@ -172,7 +212,62 @@ for (const identity of ['seller', 'collector'] as const) {
     const store = await (await all).json();
     expect(store.sales.week[5].amount).toBe(500);
     expect(store.sales.total).toBe(0);
-    expect(store.cash).toEqual(home.cash);
+    expect(paths.slice(3)).toEqual(['home-sales']);
+    const peer = seller ? 'Collector' : 'Seller';
+    const search = waitFor('shift-summary/search');
+    await page.getByRole('button', { name: /Mi caja|My cash/i }).click();
+    const roster = await search;
+    const other = roster.content.find((row: { cashier: string }) => row.cashier === peer);
+    expect(other.status).toBe('OPEN');
+    const selected = waitFor('home-cash');
+    await page.getByRole('dialog').getByText(peer, { exact: true }).click();
+    const observation = await selected;
+    expect(observation).toMatchObject({
+      mode: 'SELECTED',
+      cashier: peer,
+      cash: { shiftId: other.id },
+    });
+    const balance = observation.cash.pairs[0];
+    expect(balance.available).toBe(seller ? 1000 : 2500);
+    const link = page
+      .locator('main a[href*="shift-summary?"]')
+      .filter({ hasText: /Ver resumen del turno|View shift summary/i });
+    await expect(link).toHaveAttribute(
+      'href',
+      new RegExp(
+        'shiftId=' +
+          other.id +
+          '&paymentMethodId=' +
+          balance.paymentMethodId +
+          '&currency=' +
+          balance.currency
+      )
+    );
+    expect(paths.slice(4)).toEqual(['shift-summary/search', 'home-cash']);
+    const source = waitFor('shift-summary/' + other.id);
+    await link.click();
+    const summary = await source;
+    expect(summary.shift.id).toBe(other.id);
+    expect(
+      summary.balances.find(
+        (row: { paymentMethodId: number; currency: string }) =>
+          row.paymentMethodId === balance.paymentMethodId && row.currency === balance.currency
+      )
+    ).toMatchObject({ opening: balance.opening, expected: balance.available });
+    const period = new URLSearchParams({
+      startDate: home.sales.week[5].date + 'T06:00:00Z',
+      endDate: home.businessDate + 'T05:59:59.999Z',
+      salesScope: 'MY_SALES',
+    });
+    expect(await sourceReport('sales-summary?' + period)).toMatchObject({
+      totalAmount: home.sales.week[5].amount,
+      tickets: home.sales.week[5].tickets,
+    });
+    const portfolio = await sourceReport(
+      'credit-portfolio?timeZone=' + encodeURIComponent(accounts.timeZone)
+    );
+    expect(portfolio.totalOutstanding).toBe(accounts.receivables.outstanding);
+    expect(portfolio.totalOverdue).toBe(accounts.receivables.overdue);
     const report = async (from: string, to: string) => {
       const response = page.waitForResponse(
         (r) => new URL(r.url()).pathname === '/api/reports/cash-flow'
