@@ -140,3 +140,61 @@ test('Personal Home and counted Cash Flow reconcile with the disposable drawer',
   await expect(selector).toHaveValue('ALL_CASHIERS');
   await expect(page.locator('main a[href*="shiftId="]').first()).toContainText('870.00');
 });
+
+for (const identity of ['seller', 'collector'] as const) {
+  test('Overnight credit and collection stay separate for the ' + identity, async ({ page }) => {
+    test.skip(
+      config.environment !== 'local' || !process.env.ADR57_PASSWORD,
+      'Requires the disposable ADR 0057 browser fixture'
+    );
+    await assertLocalProxyTarget(config);
+    await page.goto('/login?lng=es');
+    await page.locator('input[name="username"]').fill('flow-' + identity);
+    await page.locator('input[name="password"]').fill(process.env.ADR57_PASSWORD!);
+    const ready = page.waitForResponse((r) => r.url().includes('/api/reports/home-personal?'));
+    await page.locator('button[type="submit"]').click();
+    const home = await (await ready).json();
+    const seller = identity === 'seller';
+    expect(home.cash.pairs[0]).toMatchObject(
+      seller
+        ? { opening: 500, available: 2500, net: 2000, collections: 0 }
+        : { opening: 800, available: 1000, net: 200, collections: 200 }
+    );
+    expect(home.sales.total).toBe(0);
+    expect(home.sales.week[5].amount).toBe(seller ? 500 : 0);
+    const all = page.waitForResponse((r) =>
+      r.url().includes('home-personal?salesScope=ALL_CASHIERS')
+    );
+    await page
+      .locator('main select')
+      .filter({ has: page.locator('option[value=ALL_CASHIERS]') })
+      .selectOption('ALL_CASHIERS');
+    const store = await (await all).json();
+    expect(store.sales.week[5].amount).toBe(500);
+    expect(store.sales.total).toBe(0);
+    expect(store.cash).toEqual(home.cash);
+    const report = async (from: string, to: string) => {
+      const response = page.waitForResponse(
+        (r) => new URL(r.url()).pathname === '/api/reports/cash-flow'
+      );
+      await page.goto('/reports/cash-flow?startDate=' + from + '&endDate=' + to);
+      const result = await response;
+      expect(result.ok()).toBe(true);
+      await expect(page.locator('[data-cash-flow]')).toBeVisible();
+      return result.json();
+    };
+    const today = await report(home.businessDate, home.businessDate);
+    expect(today).toMatchObject({ inflows: 200, outflows: 0, net: 200 });
+    expect(today.operations.content[0].cashier).toBe('Collector');
+    expect(today.operations.content[0].category).toBe('COLLECTIONS');
+    if (seller) {
+      await page
+        .getByRole('combobox', { name: 'Todos los cajeros' })
+        .selectOption({ label: 'Seller' });
+      await expect(page.getByText('No hay movimientos para estos filtros.')).toBeVisible();
+      const closed = await report(home.sales.week[2].date, home.sales.week[4].date);
+      expect(closed).toMatchObject({ inflows: 4000, outflows: 500, net: 3500 });
+      expect(closed.operations.totalElements).toBe(4);
+    }
+  });
+}
